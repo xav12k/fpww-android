@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<style>
+@font-face{font-family:Anton;src:url(fonts/Anton-Regular.ttf)}
+@font-face{font-family:Fira;font-weight:500;src:url(fonts/FiraSans-Medium.ttf)}
+@font-face{font-family:Fira;font-weight:700;src:url(fonts/FiraSans-SemiBold.ttf)}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
+html,body{width:100%;height:100%;background:#000;overflow:hidden;font-family:Fira,sans-serif;color:#fff}
+#stage{position:absolute;left:50%;top:50%;width:1088px;height:540px;transform-origin:0 0;overflow:hidden;background:#000}
+.a{position:absolute}
+#bg{inset:-30px;background:url(images/bg.jpg) center/cover;filter:brightness(.7) saturate(1.15);animation:kb 28s ease-in-out infinite alternate}
+@keyframes kb{from{transform:scale(1) translate(0,0)}to{transform:scale(1.09) translate(-14px,-8px)}}
+#vig{inset:0;background:radial-gradient(ellipse at 50% 40%,transparent 35%,rgba(0,0,10,.9) 100%)}
+#top{left:0;right:0;top:0;height:150px;background:linear-gradient(#000d,transparent)}
+#ttl{left:0;right:0;top:20px;text-align:center;font:400 62px Anton;letter-spacing:10px;text-shadow:0 0 30px #3a6bff,0 4px 0 #1736c7;animation:drop .8s cubic-bezier(.2,1.3,.4,1) both,glow 4s ease-in-out 1s infinite}
+#ttl span{color:#ffd500}
+@keyframes drop{from{transform:translateY(-60px);opacity:0}to{transform:none;opacity:1}}
+@keyframes glow{50%{text-shadow:0 0 46px #5b8cff,0 4px 0 #1736c7}}
+#sub{left:0;right:0;top:112px;text-align:center;font:700 14px Fira;letter-spacing:9px;color:#ffd500;animation:fade 1s .4s both}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+#bar{left:0;right:0;bottom:0;height:176px;background:linear-gradient(transparent,#02051cf2 40%)}
+#tabs{left:22px;right:22px;bottom:58px;display:flex;gap:10px}
+.tab{flex:1;height:84px;border-radius:6px;background:linear-gradient(#1a2fa8,#0c1a6a);border:2px solid #3b57e0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;transition:transform .18s,box-shadow .18s;animation:rise .6s cubic-bezier(.2,1.2,.4,1) both;position:relative;overflow:hidden}
+.tab:nth-child(1){animation-delay:.2s}.tab:nth-child(2){animation-delay:.28s}.tab:nth-child(3){animation-delay:.36s}.tab:nth-child(4){animation-delay:.44s}.tab:nth-child(5){animation-delay:.52s}.tab:nth-child(6){animation-delay:.6s}
+@keyframes rise{from{transform:translateY(70px);opacity:0}to{transform:none;opacity:1}}
+.tab.sel{background:linear-gradient(#ffe24a,#ffb800);border-color:#fff;color:#0b1560;transform:translateY(-14px);box-shadow:0 0 28px #ffd50099;animation:rise .6s both,pulse 1.6s ease-in-out 1s infinite}
+@keyframes pulse{50%{box-shadow:0 0 44px #ffd500cc}}
+.tab.sel::after{content:"";position:absolute;top:0;bottom:0;width:40px;left:-60px;background:linear-gradient(90deg,transparent,#fff9,transparent);transform:skewX(-20deg);animation:sweep 2.2s ease-in-out 1s infinite}
+@keyframes sweep{to{left:140%}}
+.tab .n{font:400 12px Anton;letter-spacing:3px;opacity:.7}.tab b{font:400 19px Anton;letter-spacing:2px;white-space:nowrap}.tab i{font:500 10px Fira;letter-spacing:1px;font-style:normal;opacity:.75;white-space:nowrap}
+#ft{left:24px;right:24px;bottom:16px;display:flex;justify-content:space-between;font:700 12px Fira;letter-spacing:3px;color:#9fb0ff}
+#msg{left:22px;right:22px;bottom:152px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:700 12px Fira;letter-spacing:1px;color:#fff;text-shadow:0 1px 6px #000;min-height:18px}
+#prog{left:200px;right:200px;bottom:140px;height:8px;background:#ffffff22;border-radius:4px;overflow:hidden;display:none}
+#prog div{height:100%;width:0;background:linear-gradient(90deg,#ffd500,#ffb000)}
+#cancel{right:24px;bottom:130px;display:none;padding:6px 16px;border:2px solid #ffd500;border-radius:4px;font:700 12px Fira;letter-spacing:2px;color:#ffd500;background:#000a}
+#panelwrap{inset:0;background:#000c;display:none;align-items:center;justify-content:center;z-index:5}
+#panel{width:520px;background:linear-gradient(#10228f,#07104a);border:3px solid #ffd500;border-radius:10px;padding:18px 22px;box-shadow:0 0 40px #000;animation:pop .22s ease-out both}
+@keyframes pop{from{transform:scale(.9);opacity:0}to{transform:none;opacity:1}}
+#panel h2{font:400 26px Anton;letter-spacing:5px;color:#ffd500;margin-bottom:10px}
+.row{height:46px;border-radius:6px;background:#ffffff14;border:2px solid transparent;display:flex;align-items:center;justify-content:space-between;padding:0 16px;margin-bottom:7px;font:700 14px Fira;letter-spacing:2px}
+.row.sel{background:linear-gradient(#ffe24a,#ffb800);color:#0b1560;border-color:#fff}
+.row em{font-style:normal;font-weight:700;color:#ffd500;letter-spacing:1px}.row.sel em{color:#0b1560}
+#hint{font:500 11px Fira;letter-spacing:2px;color:#9fb0ff;margin-top:6px;text-align:center}
+#fx{inset:0;pointer-events:none}
+</style></head><body>
+<div id="stage">
+<div id="bg" class="a"></div><div id="vig" class="a"></div><div id="top" class="a"></div>
+<canvas id="fx" class="a" width="1088" height="540"></canvas>
+<div id="ttl" class="a">ACTION ARCADE <span>WRESTLING</span></div>
+<div id="sub" class="a">ANDROID PORT · V<span id="ver">0.1.3</span></div>
+<div id="bar" class="a"></div>
+<div id="msg" class="a"></div><div id="prog" class="a"><div></div></div><div id="cancel" class="a">CANCEL</div>
+<div id="tabs" class="a"></div>
+<div id="ft" class="a"><span>MADE BY SHADOW XAVIER</span><span id="stat">DATA — · — · —</span><span>Ⓐ SELECT · ◀ ▶ MOVE · Ⓑ BACK</span></div>
+<div id="panelwrap" class="a"><div id="panel"><h2 id="ph"></h2><div id="rows"></div><div id="hint">TAP A ROW · Ⓑ CLOSE</div></div></div>
+</div>
+<script>
+var S={meter:"Off",found:false,res:"",preset:"",fps:"",touch:"",driver:"",ver:"",cache:"",path:""};
+var MENU=[["PLAY","Start the game"],["ADD GAME FILES","Choose folder"],["GRAPHICS","Resolution · FPS"],["CONTROLS","Touch · Gamepad"],["LOGS","Share log"],["UPDATES","volvisionmods.com"]];
+var sel=0,panel=null,prow=0,busy=false;
+var tabs=document.getElementById('tabs');
+MENU.forEach(function(m,i){var d=document.createElement('div');d.className='tab';d.innerHTML='<span class="n">0'+(i+1)+'</span><b>'+m[0]+'</b><i>'+m[1]+'</i>';
+ d.addEventListener('click',function(){if(panel)return;sel=i;render();act(i)});tabs.appendChild(d)});
+function $(i){return document.getElementById(i)}
+function render(){var t=tabs.children;for(var i=0;i<t.length;i++)t[i].classList.toggle('sel',i==sel);
+ $('stat').textContent='DATA '+(S.found?'FOUND ✓':'NOT FOUND')+' · '+S.res+' · '+S.fps;$('ver').textContent=S.ver||'';
+ if(panel)drawPanel()}
+function setState(o){for(var k in o)S[k]=o[k];render()}
+function onStatus(t){$('msg').textContent=t}
+function onBusy(b){busy=b;$('prog').style.display=b?'block':'none';$('cancel').style.display=b?'block':'none'}
+function onProgress(p){$('prog').firstChild.style.width=(p/10)+'%'}
+$('cancel').addEventListener('click',function(){Android.cancelImport()});
+var PANELS={
+ files:{t:"ADD GAME FILES",rows:function(){return[["Choose game folder","",function(){Android.chooseFolder();closeP()}],["Import game pack (.zip)","",function(){Android.importPack();closeP()}],["Game data",S.found?"FOUND ✓":"NOT FOUND",null]]}},
+ gfx:{t:"GRAPHICS",rows:function(){return[["Resolution",S.res,function(){cyc('res')}],["Quality preset",S.preset,function(){cyc('preset')}],["Frame rate",S.fps,function(){cyc('fps')}],["FPS meter",S.meter,function(){cyc('meter')}],["Vulkan driver",S.driver,function(){cyc('driver')}],["Import custom driver","",function(){Android.importDriver();closeP()}]]}},
+ ctl:{t:"CONTROLS",rows:function(){return[["Touch controls",S.touch,function(){cyc('touch')}]]}},
+ logs:{t:"LOGS",rows:function(){return[["Copy log","",function(){Android.copyLog();closeP()}],["Export log to file","",function(){Android.exportLog();closeP()}],["Clear shader cache",S.cache,function(){Android.clearCache()}]]}}
+};
+function cyc(k){try{setState(JSON.parse(Android.cycle(k)))}catch(e){}}
+function openP(k){panel=PANELS[k];prow=0;$('panelwrap').style.display='flex';drawPanel()}
+function closeP(){panel=null;$('panelwrap').style.display='none'}
+function drawPanel(){$('ph').textContent=panel.t;var r=panel.rows(),h='';
+ r.forEach(function(x,i){h+='<div class="row'+(i==prow?' sel':'')+'" data-i="'+i+'"><span>'+x[0].toUpperCase()+'</span><em>'+String(x[1]).toUpperCase()+'</em></div>'});
+ $('rows').innerHTML=h;var rs=$('rows').children;
+ for(var i=0;i<rs.length;i++)(function(i){rs[i].addEventListener('click',function(){prow=i;var f=panel.rows()[i][2];if(f)f();if(panel)drawPanel()})})(i)}
+function act(i){
+ if(i==0){if(S.found&&!busy)Android.play();else onStatus(S.found?"Please wait…":"No game data yet - open ADD GAME FILES")}
+ else if(i==1)openP('files');else if(i==2)openP('gfx');else if(i==3)openP('ctl');else if(i==4)openP('logs');else if(i==5)Android.openUrl("https://volvisionmods.com")}
+function nav(k){
+ if(panel){var n=panel.rows().length;
+  if(k=='up')prow=(prow+n-1)%n;else if(k=='down')prow=(prow+1)%n;else if(k=='back'){closeP();return}
+  else if(k=='enter'||k=='right'||k=='left'){var f=panel.rows()[prow][2];if(f)f()}
+  if(panel)drawPanel();return}
+ if(k=='left')sel=(sel+5)%6;else if(k=='right')sel=(sel+1)%6;else if(k=='enter')act(sel);else if(k=='back'){Android.quit();return}
+ render()}
+function onBack(){if(panel){closeP();return false}return true}
+document.addEventListener('keydown',function(e){var m={ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down',Enter:'enter',Escape:'back'}[e.key];if(m){nav(m);e.preventDefault()}});
+(function(){var st=$('stage');window.refit=function(){var s=Math.min(innerWidth/1088,innerHeight/540);
+ st.style.left=((innerWidth-1088*s)/2)+'px';st.style.top=((innerHeight-540*s)/2)+'px';st.style.transform='scale('+s+')'}})();
+addEventListener('resize',refit);refit();
+/* floating sparks */
+(function(){var c=$('fx'),x=c.getContext('2d'),P=[];for(var i=0;i<26;i++)P.push({x:Math.random()*1088,y:Math.random()*540,v:.25+Math.random()*.6,r:1+Math.random()*2,a:Math.random()});
+ function f(){x.clearRect(0,0,1088,540);P.forEach(function(p){p.y-=p.v;p.a+=.02;if(p.y<-5){p.y=545;p.x=Math.random()*1088}
+ x.globalAlpha=.25+.25*Math.sin(p.a);x.fillStyle='#ffd500';x.beginPath();x.arc(p.x,p.y,p.r,0,6.3);x.fill()});requestAnimationFrame(f)}f()})();
+try{setState(JSON.parse(Android.getState()))}catch(e){render()}
+</script></body></html>

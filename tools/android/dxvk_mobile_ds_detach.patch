@@ -1,0 +1,52 @@
+# USFIV PC port (Android), after dxvk_mobile_memory.patch: DXVK_DS_DETACH=1 leaves the depth / stencil buffer out of the
+# framebuffer until a draw of the render-target binding tests or writes depth or stencil (post-processing passes with the
+# game's depth buffer still set made the tiler load and store it: 3 passes a frame, ~1 ms each at 904x540, Adreno 618).
+--- a/src/d3d9/d3d9_device.cpp	2026-11-27 17:12:31.911472075 -0400
++++ b/src/d3d9/d3d9_device.cpp	2026-11-27 20:18:54.852492059 -0400
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "d3d9_device.h"
+ 
+ #include "d3d9_interface.h"
+@@ -5506,7 +5507,17 @@
+         m_state.renderTargets[i]->GetRenderTargetLayout() };
+     }
+ 
+-    if (m_state.depthStencil != nullptr) {
++    // Port (USFIV PC, Android): DXVK_DS_DETACH=1 binds the depth / stencil buffer only once a draw of this render-target
++    // binding tests or writes depth or stencil. A post-processing pass (a full-screen quad, depth off) with the game's
++    // depth buffer still set made the tiler load and store a depth buffer it never touched (3 such passes a frame in a
++    // fight on an Adreno 618, ~1 ms each at 904x540). A later draw that needs it binds it again (PrepareDraw).
++    static const bool dsDetach = [] { const char* e = std::getenv("DXVK_DS_DETACH"); return e && *e == '1'; }();
++    const bool dsUsed = m_state.renderStates[D3DRS_ZENABLE] != D3DZB_FALSE
++                     || m_state.renderStates[D3DRS_ZWRITEENABLE]
++                     || m_state.renderStates[D3DRS_STENCILENABLE];
++    m_dsDetached = dsDetach && m_state.depthStencil != nullptr && !dsUsed;
++
++    if (m_state.depthStencil != nullptr && !m_dsDetached) {
+       const DxvkImageCreateInfo& dsImageInfo = m_state.depthStencil->GetCommonTexture()->GetImage()->info();
+       const bool depthWrite = m_state.renderStates[D3DRS_ZWRITEENABLE];
+ 
+@@ -6036,6 +6047,12 @@
+ 
+     UpdateFog();
+ 
++    // Port (USFIV PC): the depth / stencil buffer left out (BindFramebuffer) is needed by this draw: bind it
++    if (unlikely(m_dsDetached) && (m_state.renderStates[D3DRS_ZENABLE] != D3DZB_FALSE
++                                || m_state.renderStates[D3DRS_ZWRITEENABLE]
++                                || m_state.renderStates[D3DRS_STENCILENABLE]))
++      m_flags.set(D3D9DeviceFlag::DirtyFramebuffer);
++
+     if (m_flags.test(D3D9DeviceFlag::DirtyFramebuffer))
+       BindFramebuffer();
+ 
+--- a/src/d3d9/d3d9_device.h	2026-11-27 17:12:31.910006943 -0400
++++ b/src/d3d9/d3d9_device.h	2026-11-27 20:18:54.847757941 -0400
+@@ -1215,6 +1215,7 @@
+     uint32_t                        m_lastPointMode = 0;
+     uint32_t                        m_lastFetch4    = 0;
+     uint32_t                        m_lastHazardsDS = 0;
++    bool                            m_dsDetached = false;   // Port (USFIV PC): depth / stencil left out of the bound framebuffer
+     uint32_t                        m_lastSamplerTypesFF = 0;
+ 
+     D3D9ShaderMasks                 m_vsShaderMasks = D3D9ShaderMasks();

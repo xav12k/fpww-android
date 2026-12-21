@@ -1,0 +1,597 @@
+{
+ "schema": 1,
+ "id": "usfiv",
+ "brand": "Ultra Street Fighter IV",
+ "publisher": {
+  "en": "Projeto Belmante",
+  "pt-BR": "Projeto Belmante"
+ },
+ "title": [
+  "Ultra",
+  "*Street Fighter*",
+  "IV"
+ ],
+ "subtitle": {
+  "en": "PC recomp · native ARM",
+  "pt-BR": "Recompilação do PC · ARM nativo"
+ },
+ "version": "1.0",
+ "ini": {
+  "name": "usfiv_settings.ini",
+  "env": "USF_SETTINGS",
+  "envPrefix": "USF_"
+ },
+ "perfTag": "UsfPerf",
+ "theme": {
+  "bg": "#0a0708",
+  "side": "#151012",
+  "surface": "#231a1c",
+  "surface2": "#3b3236",
+  "line": "#c41c1c",
+  "fg": "#f6efe6",
+  "dim": "#c9b7a6",
+  "accent": "#f7931e",
+  "accentFg": "#1e0805",
+  "focus": "#ffd84a",
+  "ok": "#9be35f",
+  "warn": "#ff8a4c",
+  "danger": "#ff5a46",
+  "selA": "#ffd84a",
+  "selB": "#f7931e",
+  "selC": "#d93a12",
+  "bar": "#6e0b08",
+  "padA": "#5fae2f",
+  "padB": "#c8321e",
+  "rSm": 0.25,
+  "rMd": 0.5,
+  "rLg": 0.8,
+  "upperTitle": true,
+  "titleSpacing": 0.04
+ },
+ "homeLayout": "split-right",
+ "art": {
+  "video": "launcher/bg.mp4",
+  "image": "launcher/background.jpg",
+  "logo": "launcher/logo.png"
+ },
+ "files": {
+  "saves": true,
+  "meta": "PC • Steam",
+  "needs": {
+   "en": "SSFIV.exe and the rest of the folder \"Super Street Fighter IV - Arcade Edition\" from your own Steam copy of Ultra Street Fighter IV (about 16 GB).",
+   "pt-BR": "O SSFIV.exe e o resto da pasta \"Super Street Fighter IV - Arcade Edition\" da sua própria cópia do Ultra Street Fighter IV na Steam (cerca de 16 GB)."
+  },
+  "path": {
+   "android": "(the folder you chose)",
+   "desktop": "the Steam folder"
+  },
+  "required": [
+   "SSFIV.exe"
+  ]
+ },
+ "channels": {
+  "caption": {
+   "en": "Follow the channels",
+   "pt-BR": "Siga os canais"
+  },
+  "items": [
+   {
+    "name": "Belmante",
+    "handle": "@belmante",
+    "url": "https://www.youtube.com/@belmante",
+    "image": "channels/belmante.jpg",
+    "credit": "Credits: the port and the app. YouTube channel"
+   }
+  ]
+ },
+ "home": [
+  {
+   "key": "play",
+   "icon": "play",
+   "label": {
+    "en": "Play",
+    "pt-BR": "Jogar"
+   }
+  },
+  {
+   "key": "options",
+   "icon": "sliders-horizontal",
+   "label": {
+    "en": "Options",
+    "pt-BR": "Opções"
+   }
+  },
+  {
+   "key": "stats",
+   "icon": "activity",
+   "label": {
+    "en": "Statistics",
+    "pt-BR": "Estatísticas"
+   }
+  },
+  {
+   "key": "files",
+   "icon": "folder-open",
+   "label": {
+    "en": "Game files",
+    "pt-BR": "Arquivos do jogo"
+   },
+   "hint": ".zip"
+  },
+  {
+   "key": "quit",
+   "icon": "log-out",
+   "label": {
+    "en": "Quit",
+    "pt-BR": "Sair"
+   }
+  }
+ ],
+ "pause": {
+  "title": {
+   "en": "Paused",
+   "pt-BR": "Pausado"
+  },
+  "pill": {
+   "en": "Game running",
+   "pt-BR": "Jogo em andamento"
+  },
+  "back": "continue",
+  "items": [
+   {
+    "key": "continue",
+    "icon": "play",
+    "label": {
+     "en": "Resume",
+     "pt-BR": "Continuar"
+    },
+    "web": {
+     "id": "resume",
+     "label": "Resume",
+     "sub": "back to the fight"
+    }
+   },
+   {
+    "key": "options",
+    "icon": "sliders-horizontal",
+    "label": {
+     "en": "Options",
+     "pt-BR": "Opções"
+    }
+   },
+   {
+    "key": "restart",
+    "icon": "refresh-cw",
+    "label": {
+     "en": "Restart to apply",
+     "pt-BR": "Reiniciar para aplicar"
+    },
+    "when": "restart",
+    "web": {
+     "id": "restart",
+     "label": "Restart game",
+     "sub": "applies the RESTART options",
+     "confirm": true
+    }
+   },
+   {
+    "key": "home",
+    "icon": "log-out",
+    "label": {
+     "en": "Home screen",
+     "pt-BR": "Tela inicial"
+    },
+    "web": {
+     "id": "home",
+     "label": "Back to launcher",
+     "sub": "closes the game",
+     "confirm": true
+    }
+   }
+  ],
+  "info": []
+ },
+ "tabs": [
+  {
+   "id": "game",
+   "icon": "monitor",
+   "name": {
+    "en": "Game",
+    "pt-BR": "Jogo"
+   },
+   "sub": {
+    "en": "Movies and the frame counter",
+    "pt-BR": "Vídeos e contador de quadros"
+   },
+   "rows": [
+    {
+     "key": "movies",
+     "type": "toggle",
+     "def": true,
+     "restart": true,
+     "label": {
+      "en": "Anime movies",
+      "pt-BR": "Vídeos em anime"
+     },
+     "sub": {
+      "en": "The game's animated intros and endings. Off: they are skipped.",
+      "pt-BR": "As aberturas e finais animados do jogo. Desligado: são pulados."
+     }
+    },
+    {
+     "key": "menu_fps_counter",
+     "type": "choice",
+     "def": "off",
+     "vals": [
+      "off",
+      "simple",
+      "full"
+     ],
+     "store": "app",
+     "live": true,
+     "labels": {
+      "simple": {
+       "en": "Simple",
+       "pt-BR": "Simples"
+      },
+      "full": {
+       "en": "Full",
+       "pt-BR": "Completo"
+      }
+     },
+     "label": {
+      "en": "FPS counter",
+      "pt-BR": "Contador de FPS"
+     },
+     "sub": {
+      "en": "Shows the frame rate on screen; tap it for the details.",
+      "pt-BR": "Mostra a taxa de quadros na tela; toque nele para ver os detalhes."
+     }
+    },
+    {
+     "key": "resolution_note",
+     "type": "info",
+     "label": {
+      "en": "Resolution",
+      "pt-BR": "Resolução"
+     },
+     "sub": {
+      "en": "In the game's own Options, Graphics: the phone's shape at 540, 720 (default), 900 or 1080 lines.",
+      "pt-BR": "Nas Opções do próprio jogo, Gráficos: o formato do celular em 540, 720 (padrão), 900 ou 1080 linhas."
+     }
+    }
+   ]
+  }
+ ],
+ "presets": {},
+ "about": {
+  "id": "about",
+  "icon": "info",
+  "name": {
+   "en": "About",
+   "pt-BR": "Sobre"
+  },
+  "sub": {
+   "en": "Version, game files and saves",
+   "pt-BR": "Versão, arquivos do jogo e saves"
+  },
+  "rows": [
+   {
+    "key": "version",
+    "type": "info",
+    "label": {
+     "en": "Version",
+     "pt-BR": "Versão"
+    },
+    "sub": {
+     "en": "This app's version.",
+     "pt-BR": "A versão deste app."
+    }
+   },
+   {
+    "key": "build",
+    "type": "info",
+    "label": {
+     "en": "Build",
+     "pt-BR": "Compilação"
+    },
+    "sub": {
+     "en": "Debug or release build.",
+     "pt-BR": "Compilação de depuração ou de lançamento."
+    }
+   },
+   {
+    "key": "saves",
+    "type": "info",
+    "label": {
+     "en": "Saves",
+     "pt-BR": "Saves"
+    },
+    "sub": {
+     "en": "What the game has saved on this phone. Back up saves copies exactly these files.",
+     "pt-BR": "O que o jogo já salvou neste celular. Fazer backup dos saves copia exatamente estes arquivos."
+    }
+   },
+   {
+    "key": "app_autostart",
+    "type": "toggle",
+    "def": false,
+    "store": "app",
+    "live": true,
+    "label": {
+     "en": "Open game directly",
+     "pt-BR": "Abrir jogo diretamente"
+    },
+    "sub": {
+     "en": "Opening the app starts the game at once, without the home screen (only when the game files are in place). Pause, then Home screen, brings the home screen back.",
+     "pt-BR": "Abrir o app já inicia o jogo, sem a tela inicial (só quando os arquivos do jogo estão no lugar). Pause e toque em Tela inicial para voltar à tela inicial."
+    }
+   },
+   {
+    "key": "diag",
+    "type": "action",
+    "icon": "download",
+    "caption": "save",
+    "when": "home",
+    "label": {
+     "en": "Save diagnostics (.zip)",
+     "pt-BR": "Salvar diagnóstico (.zip)"
+    },
+    "sub": {
+     "en": "The phone, the GPU, the settings, the statistics and the game's logs in a .zip to attach to a bug report; you choose where it goes.",
+     "pt-BR": "O celular, a GPU, as configurações, as estatísticas e os logs do jogo em um .zip para anexar a um relato de erro; você escolhe para onde vai."
+    }
+   },
+   {
+    "key": "folder",
+    "type": "action",
+    "icon": "folder-open",
+    "caption": "choose",
+    "when": "home",
+    "label": {
+     "en": "Game folder",
+     "pt-BR": "Pasta do jogo"
+    },
+    "sub": {
+     "en": "The Steam folder copied to the phone: read where it is (no copy).",
+     "pt-BR": "A pasta da Steam copiada para o celular: lida onde está (sem cópia)."
+    }
+   },
+   {
+    "key": "backup",
+    "type": "action",
+    "icon": "database-backup",
+    "caption": "save",
+    "when": "home",
+    "label": {
+     "en": "Back up saves",
+     "pt-BR": "Fazer backup dos saves"
+    },
+    "sub": {
+     "en": "Save your progress and profile to a .zip.",
+     "pt-BR": "Salva o seu progresso e perfil em um .zip."
+    }
+   },
+   {
+    "key": "restore",
+    "type": "action",
+    "icon": "archive-restore",
+    "caption": "restore",
+    "when": "home",
+    "label": {
+     "en": "Restore saves",
+     "pt-BR": "Restaurar saves"
+    },
+    "sub": {
+     "en": "Replace the saves with a backup .zip.",
+     "pt-BR": "Troca os saves por um backup .zip."
+    }
+   },
+   {
+    "key": "yt_belmante",
+    "type": "action",
+    "icon": "external-link",
+    "caption": "open",
+    "url": "https://www.youtube.com/@belmante",
+    "label": {
+     "en": "Belmante on YouTube",
+     "pt-BR": "Belmante no YouTube"
+    },
+    "sub": {
+     "en": "Credits: the port and the app.",
+     "pt-BR": "Créditos: o port e o app."
+    }
+   }
+  ]
+ },
+ "touch": {
+  "tab": {
+   "id": "controls",
+   "icon": "gamepad-2",
+   "name": {
+    "en": "Controls",
+    "pt-BR": "Controles"
+   },
+   "sub": {
+    "en": "On-screen arcade buttons",
+    "pt-BR": "Botões de arcade na tela"
+   }
+  },
+  "options": [
+   {
+    "key": "app_touch",
+    "type": "toggle",
+    "store": "app",
+    "live": true,
+    "def": true,
+    "label": {
+     "en": "On-screen controls",
+     "pt-BR": "Controles na tela"
+    },
+    "sub": {
+     "en": "The stick and the six attack buttons on the touch screen (player 1).",
+     "pt-BR": "O direcional e os seis botões de ataque na tela de toque (jogador 1)."
+    }
+   },
+   {
+    "key": "touch_autohide",
+    "type": "toggle",
+    "store": "app",
+    "live": true,
+    "def": true,
+    "label": {
+     "en": "Hide with a controller",
+     "pt-BR": "Esconder com controle"
+    },
+    "sub": {
+     "en": "Hide the touch buttons while a controller is connected.",
+     "pt-BR": "Esconde os botões de toque enquanto um controle está conectado."
+    }
+   },
+   {
+    "key": "app_opacity",
+    "type": "range",
+    "store": "app",
+    "live": true,
+    "def": 100,
+    "min": 30,
+    "max": 100,
+    "step": 5,
+    "fmt": "{v}%",
+    "label": {
+     "en": "Controls opacity",
+     "pt-BR": "Opacidade dos controles"
+    },
+    "sub": {
+     "en": "How see-through the buttons are.",
+     "pt-BR": "O quanto os botões são transparentes."
+    }
+   },
+   {
+    "key": "app_size",
+    "type": "range",
+    "store": "app",
+    "live": true,
+    "def": 100,
+    "min": 70,
+    "max": 130,
+    "step": 5,
+    "fmt": "{v}%",
+    "label": {
+     "en": "Controls size",
+     "pt-BR": "Tamanho dos controles"
+    },
+    "sub": {
+     "en": "How big the stick and the buttons are.",
+     "pt-BR": "O tamanho do direcional e dos botões."
+    }
+   }
+  ]
+ },
+ "stats": [
+  {
+   "id": "playtime",
+   "demo": 18420,
+   "kind": "time",
+   "label": {
+    "en": "Play time",
+    "pt-BR": "Tempo de jogo"
+   }
+  },
+  {
+   "id": "sessions",
+   "demo": 23,
+   "kind": "count",
+   "label": {
+    "en": "Sessions",
+    "pt-BR": "Sessões"
+   }
+  },
+  {
+   "id": "fps_avg",
+   "demo": 59.4,
+   "kind": "gauge",
+   "unit": "fps",
+   "label": {
+    "en": "Average",
+    "pt-BR": "Média"
+   }
+  },
+  {
+   "id": "fps_low",
+   "demo": 54.1,
+   "kind": "gauge",
+   "unit": "fps",
+   "label": {
+    "en": "1% low",
+    "pt-BR": "1% mais baixo"
+   }
+  }
+ ],
+ "statsSeries": {
+  "id": "fps",
+  "label": {
+   "en": "Frame rate",
+   "pt-BR": "Taxa de quadros"
+  },
+  "unit": "fps",
+  "min": 0,
+  "max": 70
+ },
+ "diagnostics": {
+  "note": "The Android log tags of the app and the runtime.",
+  "logs": [],
+  "logTags": [
+   "usfiv",
+   "UsfPerf",
+   "SDL",
+   "AndroidRuntime",
+   "DEBUG",
+   "libc"
+  ]
+ },
+ "feedback": {
+  "endpoint": "",
+  "email": ""
+ },
+ "words": {
+  "off": {
+   "en": "Off",
+   "pt-BR": "Desligado"
+  },
+  "on": {
+   "en": "On",
+   "pt-BR": "Ligado"
+  },
+  "low": {
+   "en": "Low",
+   "pt-BR": "Baixo"
+  },
+  "high": {
+   "en": "High",
+   "pt-BR": "Alto"
+  },
+  "medium": {
+   "en": "Medium",
+   "pt-BR": "Médio"
+  },
+  "ultra": "Ultra",
+  "full": {
+   "en": "Full",
+   "pt-BR": "Completo"
+  },
+  "half": {
+   "en": "Half",
+   "pt-BR": "Metade"
+  },
+  "quarter": {
+   "en": "Quarter",
+   "pt-BR": "Um quarto"
+  },
+  "reduced": {
+   "en": "Reduced",
+   "pt-BR": "Reduzido"
+  },
+  "bilinear": "Bilinear"
+ }
+}

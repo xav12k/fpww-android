@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launcher's texts are in Texts.java (English and Portuguese, switched in Options without a restart). -->
+<resources>
+    <string name="app_name">Ultra SFIV</string>
+</resources>

@@ -1,0 +1,166 @@
+Vulkan pipeline cache kept on disk and DXVK state-cache workers at idle priority (from the UMVC3 port, the same author):
+DXVK 1.9 made its VkPipelineCache empty at each start and its state cache had the driver compile every cached
+pipeline again at the game's priority (UMVC3: 75% of a Galaxy A32's CPU in the first fights). DXVK_VK_PIPELINE_CACHE=<file>
+is read at start and written back every 30 s when it grew (.tmp + rename); the workers run SCHED_IDLE (else nice 19).
+Apply with patch -p1 inside private/deps/dxvk-mobile.
+
+--- a/src/dxvk/dxvk_pipecache.h
++++ b/src/dxvk/dxvk_pipecache.h
+@@ -3,6 +3,10 @@
+ #include <atomic>
+ #include <condition_variable>
+ #include <fstream>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <vector>
+ 
+ #include "dxvk_include.h"
+ 
+@@ -37,6 +41,15 @@
+     
+     Rc<vk::DeviceFn>        m_vkd;
+     VkPipelineCache         m_handle;
++
++    // Port (UMVC3): the Vulkan pipeline cache kept on disk (DXVK_VK_PIPELINE_CACHE = its file)
++    std::string             m_path;
++    size_t                  m_savedSize = 0;
++    std::atomic<bool>       m_stop { false };
++    std::mutex              m_stopLock;
++    std::condition_variable m_stopCond;
++    std::thread             m_saver;
++    void save();
+     
+   };
+   
+--- a/src/dxvk/dxvk_pipecache.cpp
++++ b/src/dxvk/dxvk_pipecache.cpp
+@@ -1,26 +1,90 @@
+ #include "dxvk_pipecache.h"
+ 
++#include <cstdio>
++#include <cstdlib>
++
+ namespace dxvk {
+-  
++
++  /* Port (UMVC3): DXVK 1.9 created its VkPipelineCache empty at each start, and its state cache then had the driver
++   * compile every cached pipeline again (3600 of them: minutes on a Mali-G52, over the first fights). With
++   * DXVK_VK_PIPELINE_CACHE=<file> the driver's cache is read at start and written back every 30 s when it has grown
++   * (an Android app is killed without notice), and at the end. The driver checks the header (vendor, device, its
++   * UUID) and ignores data of another driver or GPU. */
+   DxvkPipelineCache::DxvkPipelineCache(
+     const Rc<vk::DeviceFn>& vkd)
+   : m_vkd(vkd) {
++    std::vector<char> data;
++    if (const char* p = std::getenv("DXVK_VK_PIPELINE_CACHE")) {
++      m_path = p;
++      if (FILE* f = std::fopen(p, "rb")) {
++        std::fseek(f, 0, SEEK_END);
++        long n = std::ftell(f);
++        std::fseek(f, 0, SEEK_SET);
++        if (n > 0) {
++          data.resize(size_t(n));
++          if (std::fread(data.data(), 1, data.size(), f) != data.size())
++            data.clear();
++        }
++        std::fclose(f);
++      }
++    }
++
+     VkPipelineCacheCreateInfo info;
+     info.sType            = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+     info.pNext            = nullptr;
+     info.flags            = 0;
+-    info.initialDataSize  = 0;
+-    info.pInitialData     = nullptr;
+-    
+-    if (m_vkd->vkCreatePipelineCache(m_vkd->device(),
+-        &info, nullptr, &m_handle) != VK_SUCCESS)
++    info.initialDataSize  = data.size();
++    info.pInitialData     = data.empty() ? nullptr : data.data();
++
++    VkResult vr = m_vkd->vkCreatePipelineCache(m_vkd->device(), &info, nullptr, &m_handle);
++    if (vr != VK_SUCCESS && !data.empty()) {      // data the driver refuses: start empty
++      info.initialDataSize = 0;
++      info.pInitialData = nullptr;
++      vr = m_vkd->vkCreatePipelineCache(m_vkd->device(), &info, nullptr, &m_handle);
++    }
++    if (vr != VK_SUCCESS)
+       throw DxvkError("DxvkPipelineCache: Failed to create cache");
++    m_savedSize = data.size();
++    if (!m_path.empty()) {
++      Logger::info(str::format("DXVK: Vulkan pipeline cache ", m_path, ": ", data.size(), " bytes read"));
++      m_saver = std::thread([this] {
++        std::unique_lock<std::mutex> lock(m_stopLock);
++        while (!m_stop.load()) {
++          m_stopCond.wait_for(lock, std::chrono::seconds(30));
++          save();
++        }
++      });
++    }
++  }
++
++
++  void DxvkPipelineCache::save() {
++    size_t size = 0;
++    if (m_vkd->vkGetPipelineCacheData(m_vkd->device(), m_handle, &size, nullptr) != VK_SUCCESS || size <= m_savedSize)
++      return;
++    std::vector<char> data(size);
++    if (m_vkd->vkGetPipelineCacheData(m_vkd->device(), m_handle, &size, data.data()) != VK_SUCCESS)
++      return;
++    std::string tmp = m_path + ".tmp";
++    FILE* f = std::fopen(tmp.c_str(), "wb");
++    if (!f)
++      return;
++    bool ok = std::fwrite(data.data(), 1, size, f) == size;
++    ok = std::fclose(f) == 0 && ok;
++    if (ok && std::rename(tmp.c_str(), m_path.c_str()) == 0)
++      m_savedSize = size;
+   }
+-  
+-  
++
++
+   DxvkPipelineCache::~DxvkPipelineCache() {
++    if (m_saver.joinable()) {
++      { std::lock_guard<std::mutex> lock(m_stopLock);
++        m_stop.store(true); }
++      m_stopCond.notify_all();
++      m_saver.join();
++    }
+     m_vkd->vkDestroyPipelineCache(
+       m_vkd->device(), m_handle, nullptr);
+   }
+-  
++
+ }
+--- a/src/dxvk/dxvk_state_cache.cpp
++++ b/src/dxvk/dxvk_state_cache.cpp
+@@ -2,6 +2,11 @@
+ #include "dxvk_pipemanager.h"
+ #include "dxvk_state_cache.h"
+ 
++#ifdef DXVK_NATIVE
++#include <sched.h>
++#include <sys/resource.h>
++#endif
++
+ namespace dxvk {
+ 
+   static const Sha1Hash       g_nullHash      = Sha1Hash::compute(nullptr, 0);
+@@ -927,6 +932,14 @@
+ 
+   void DxvkStateCache::workerFunc() {
+     env::setThreadName("dxvk-shader");
++#ifdef DXVK_NATIVE
++    /* Port (UMVC3): the Windows build's ThreadPriority::Lowest is not set natively, so the state cache's workers
++     * recompiled every cached pipeline at each start at the game's own priority (3585 of them: 75 % of a Galaxy A32's
++     * CPU samples well into the first fight). SCHED_IDLE: they run only on cores the game leaves idle. */
++    { struct sched_param sp = { };
++      if (sched_setscheduler(0, SCHED_IDLE, &sp) != 0)
++        setpriority(PRIO_PROCESS, 0, 19); }
++#endif
+ 
+     while (!m_stopThreads.load()) {
+       WorkerItem item;

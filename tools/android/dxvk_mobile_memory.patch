@@ -1,0 +1,80 @@
+# USFIV PC port (Android), after dxvk_mobile_adreno_perf.patch: DXVK 1.9 never freed a memory chunk, so the peak of a
+# load (texture uploads' staging and mapping buffers) stayed allocated for good (~660 MB more GPU memory than in use on a
+# 4 GB Galaxy Tab S6 Lite, which killed the game). DXVK_FREE_CHUNKS=1 frees an empty chunk (one kept per memory type);
+# DXVK_CHUNK_MB=<n> sets the chunk size (default 128); the memory HUD shows the allocated memory too.
+--- a/src/dxvk/dxvk_memory.cpp	2026-11-27 17:12:31.903356627 -0400
++++ b/src/dxvk/dxvk_memory.cpp	2026-11-27 18:35:53.126104524 -0400
+@@ -1,3 +1,5 @@
++#include <cstdlib>
++
+ #include "dxvk_device.h"
+ #include "dxvk_memory.h"
+ 
+@@ -127,6 +129,12 @@
+   }
+   
+   
++  // Port (USFIV PC, Android): an empty chunk (one free slice covering all of it)
++  bool DxvkMemoryChunk::isEmpty() const {
++    return m_freeList.size() == 1 && m_freeList[0].offset == 0 && m_freeList[0].length == m_memory.memSize;
++  }
++
++
+   void DxvkMemoryChunk::free(
+           VkDeviceSize  offset,
+           VkDeviceSize  length) {
+@@ -411,6 +419,16 @@
+           VkDeviceSize          offset,
+           VkDeviceSize          length) {
+     chunk->free(offset, length);
++
++    // Port (USFIV PC, Android): DXVK 1.9 kept every chunk for the device's life, so a loading peak (the staging and
++    // mapping buffers of hundreds of texture uploads) stayed allocated: ~660 MB on a 4 GB tablet, which the system
++    // then killed. With DXVK_FREE_CHUNKS=1 an empty chunk is given back (one is kept per memory type).
++    static const bool freeChunks = [] { const char* e = std::getenv("DXVK_FREE_CHUNKS"); return e && *e == '1'; }();
++    if (freeChunks && chunk->isEmpty() && type->chunks.size() > 1) {
++      for (auto it = type->chunks.begin(); it != type->chunks.end(); it++) {
++        if (it->ptr() == chunk) { type->chunks.erase(it); break; }
++      }
++    }
+   }
+   
+ 
+@@ -430,6 +448,13 @@
+     // Default to a chunk size of 128 MiB
+     VkDeviceSize chunkSize = 128 << 20;
+ 
++    // Port (USFIV PC, Android): DXVK_CHUNK_MB=<n> (a power of two): smaller chunks, less memory held half empty in
++    // each of a phone's memory types
++    if (const char* e = std::getenv("DXVK_CHUNK_MB")) {
++      long mb = std::strtol(e, nullptr, 10);
++      if (mb >= 4 && mb <= 256) chunkSize = VkDeviceSize(mb) << 20;
++    }
++
+     // Try to waste a bit less system memory in 32-bit
+     // applications due to address space constraints
+     if (env::is32BitHostPlatform()) {
+--- a/src/dxvk/dxvk_memory.h	2026-11-27 17:12:31.899133255 -0400
++++ b/src/dxvk/dxvk_memory.h	2026-11-27 18:35:53.126347952 -0400
+@@ -200,6 +200,8 @@
+      * \param [in] offset Slice offset
+      * \param [in] length Slice length
+      */
++    bool isEmpty() const;
++
+     void free(
+             VkDeviceSize  offset,
+             VkDeviceSize  length);
+--- a/src/dxvk/hud/dxvk_hud_item.cpp	2026-11-27 17:12:31.907199252 -0400
++++ b/src/dxvk/hud/dxvk_hud_item.cpp	2026-11-27 18:36:08.188204291 -0400
+@@ -491,7 +491,9 @@
+       uint64_t percentage = (100 * m_heaps[i].memoryUsed) / m_memory.memoryHeaps[i].size;
+ 
+       std::string label = str::format(isDeviceLocal ? "Vidmem" : "Sysmem", " heap ", i, ":");
+-      std::string text  = str::format(std::setfill(' '), std::setw(5), memUsedMib, " MB (", percentage, "%)");
++      // Port (USFIV PC): the memory allocated from the driver too (what the system pays for), not only what is used
++      std::string text  = str::format(std::setfill(' '), std::setw(5), memUsedMib, " MB (", percentage, "%), allocated ",
++        m_heaps[i].memoryAllocated >> 20, " MB");
+ 
+       position.y += 16.0f;
+       renderer.drawText(16.0f,

@@ -1,10 +1,15 @@
-# Action Arcade Wrestling - Android (Lazy JIT)
+# Fire Pro Wrestling World - Android (static recompilation)
 
-Work in progress open-source port of the PC game (Unreal Engine 4, Win64, D3D11) using the
-watch-dogs-android method: on-device x86-64 to ARM64 JIT, a Win64 runtime written in C,
-DXVK-Native (D3D11 to Vulkan) and SDL3.
+Android port of the Steam (Windows, x86-32, Unity 5.6.5 / Mono) build of Fire Pro Wrestling World, made by Shadow Xavier.
 
-- Made by Shadow Xavier. See NOTICE and LICENSE (MIT, from the original project).
-- The APK contains no game files. Import your own legal copy in the launcher.
-- Build: GitHub Actions workflow "Build Lazy JIT APK" (or `./build.sh --lazy`).
-- Status: early. First boot translates code on the device and takes minutes.
+Method: the "USF4 method" - the game's x86 code is lifted ahead of time to C and compiled for ARM64, with our own
+Windows runtime and Direct3D 9 on Vulkan (DXVK). No emulation, no Wine.
+
+This repository starts from the code of **UltraStreetFighterIVPCRecomp by BelmanteGu**
+(https://github.com/BelmanteGu/UltraStreetFighterIVPCRecomp), used with the author's permission.
+
+No game files are in this repository. You need your own copy of the game.
+
+## Status
+- Phase 1 (analysis of FireProWrestlingW.exe and mono.dll): done, see docs/FPWW_ANALYSIS.md
+- Next: lifter front end for this exe, then runtime, Mono handling, launcher and test.

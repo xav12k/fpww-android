@@ -1,0 +1,102 @@
+# USFIV PC port (Android), after dxvk_mobile_ds_detach.patch: ETC2 textures. DXVK 1.9's format table stops at BC7; the six
+# ETC2 formats are added (a group of their own), and two D3D9 FOURCCs map to them: 'ET2C' (ETC2 RGB) and 'ET2A' (ETC2 +
+# EAC alpha). The runtime makes the game's DXT textures as 'ET2A' on GPUs without BC and fills them with blocks it
+# re-encodes (runtime/src/d3d9/dxvk_bcemu.c, etcpak).
+--- a/src/dxvk/dxvk_format.cpp	2026-11-27 17:12:31.900484443 -0400
++++ b/src/dxvk/dxvk_format.cpp	2026-11-27 20:24:00.637004529 -0400
+@@ -2,7 +2,7 @@
+ 
+ namespace dxvk {
+   
+-  const std::array<DxvkFormatInfo, 152> g_formatInfos = {{
++  const std::array<DxvkFormatInfo, 158> g_formatInfos = {{
+     // VK_FORMAT_UNDEFINED
+     { },
+     
+@@ -535,6 +535,42 @@
+         DxvkFormatFlag::ColorSpaceSrgb),
+       VkExtent3D { 4, 4, 1 } },
+     
++    // VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK (port: USFIV PC, Android)
++    { 8, VK_IMAGE_ASPECT_COLOR_BIT,
++      DxvkFormatFlag::BlockCompressed,
++      VkExtent3D { 4, 4, 1 } },
++    
++    // VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK (port: USFIV PC, Android)
++    { 8, VK_IMAGE_ASPECT_COLOR_BIT,
++      DxvkFormatFlags(
++        DxvkFormatFlag::BlockCompressed,
++        DxvkFormatFlag::ColorSpaceSrgb),
++      VkExtent3D { 4, 4, 1 } },
++    
++    // VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK (port: USFIV PC, Android)
++    { 8, VK_IMAGE_ASPECT_COLOR_BIT,
++      DxvkFormatFlag::BlockCompressed,
++      VkExtent3D { 4, 4, 1 } },
++    
++    // VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK (port: USFIV PC, Android)
++    { 8, VK_IMAGE_ASPECT_COLOR_BIT,
++      DxvkFormatFlags(
++        DxvkFormatFlag::BlockCompressed,
++        DxvkFormatFlag::ColorSpaceSrgb),
++      VkExtent3D { 4, 4, 1 } },
++    
++    // VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK (port: USFIV PC, Android)
++    { 16, VK_IMAGE_ASPECT_COLOR_BIT,
++      DxvkFormatFlag::BlockCompressed,
++      VkExtent3D { 4, 4, 1 } },
++    
++    // VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK (port: USFIV PC, Android)
++    { 16, VK_IMAGE_ASPECT_COLOR_BIT,
++      DxvkFormatFlags(
++        DxvkFormatFlag::BlockCompressed,
++        DxvkFormatFlag::ColorSpaceSrgb),
++      VkExtent3D { 4, 4, 1 } },
++    
+     // VK_FORMAT_G8B8G8R8_422_UNORM_KHR
+     { 4, VK_IMAGE_ASPECT_COLOR_BIT,
+       DxvkFormatFlag::BlockCompressed,
+@@ -559,8 +595,9 @@
+   }};
+   
+   
+-  const std::array<std::pair<VkFormat, VkFormat>, 4> g_formatGroups = {{
++  const std::array<std::pair<VkFormat, VkFormat>, 5> g_formatGroups = {{
+     { VK_FORMAT_UNDEFINED,                  VK_FORMAT_BC7_SRGB_BLOCK            },
++    { VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK,    VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK  },
+     { VK_FORMAT_G8B8G8R8_422_UNORM_KHR,     VK_FORMAT_B8G8R8G8_422_UNORM_KHR    },
+     { VK_FORMAT_A4R4G4B4_UNORM_PACK16_EXT,  VK_FORMAT_A4B4G4R4_UNORM_PACK16_EXT },
+     { VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,   VK_FORMAT_G8_B8R8_2PLANE_420_UNORM  },
+--- a/src/d3d9/d3d9_format.h	2026-11-27 17:12:31.914357410 -0400
++++ b/src/d3d9/d3d9_format.h	2026-11-27 20:24:00.626110073 -0400
+@@ -92,6 +92,11 @@
+     A2M0 = MAKEFOURCC('A', '2', 'M', '0'),
+     ATOC = MAKEFOURCC('A', 'T', 'O', 'C'),
+     INTZ = MAKEFOURCC('I', 'N', 'T', 'Z'),
++
++    // Port (USFIV PC, Android): ETC2 (8 bytes a 4x4 block) and ETC2 + EAC alpha (16 bytes), the game's DXT textures
++    // re-encoded by the runtime on GPUs without BC formats
++    ETC2_RGB  = MAKEFOURCC('E', 'T', '2', 'C'),
++    ETC2_RGBA = MAKEFOURCC('E', 'T', '2', 'A'),
+     RAWZ = MAKEFOURCC('R', 'A', 'W', 'Z'),
+     RESZ = MAKEFOURCC('R', 'E', 'S', 'Z'),
+ 
+--- a/src/d3d9/d3d9_format.cpp	2026-11-27 17:12:31.910492625 -0400
++++ b/src/d3d9/d3d9_format.cpp	2026-11-27 20:24:00.626393166 -0400
+@@ -196,6 +196,16 @@
+         VK_FORMAT_UNDEFINED,
+         VK_IMAGE_ASPECT_COLOR_BIT };
+ 
++      case D3D9Format::ETC2_RGB: return {            // Port (USFIV PC): see d3d9_format.h
++        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK,
++        VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK,
++        VK_IMAGE_ASPECT_COLOR_BIT };
++
++      case D3D9Format::ETC2_RGBA: return {
++        VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK,
++        VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK,
++        VK_IMAGE_ASPECT_COLOR_BIT };
++
+       case D3D9Format::DXT1: return {
+         VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
+         VK_FORMAT_BC1_RGBA_SRGB_BLOCK,

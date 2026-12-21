@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The design system's texts that only this repo has so far (the touch layout editor, the Statistics screen, the
+     diagnostics, "Open game directly"). Kept apart from ds_strings.xml, which tools/sync_ds.sh copies from the
+     reference checkout; candidates to go upstream. -->
+<resources>
+    <!-- Touch layout editor (TouchPad) -->
+    <string name="ds_touch_editor">Edit touch buttons</string>
+    <string name="ds_touch_preset">Layout</string>
+    <string name="ds_touch_style">Style</string>
+    <string name="ds_touch_what">What it is</string>
+    <string name="ds_touch_what_title">What this button is</string>
+    <string name="ds_touch_add">Add</string>
+    <string name="ds_touch_add_title">Add a button</string>
+    <string name="ds_touch_remove">Remove</string>
+    <string name="ds_touch_reset">Reset</string>
+    <string name="ds_touch_cancel">Cancel</string>
+    <string name="ds_touch_save">Save</string>
+    <string name="ds_touch_stick">Stick</string>
+    <string name="ds_touch_menu">opens this app\'s menu</string>
+    <string name="ds_touch_hint">Drag a button to move it, tap it to select it. Size and opacity are the selected button\'s.</string>
+    <string name="ds_touch_pad_hint">Pad: X / Y select · D-pad moves · LB / RB size · LT / RT opacity · A what it is · Start saves · B cancels</string>
+    <string name="ds_touch_cant_remove">The stick and the menu button stay: the menu must always be reachable.</string>
+    <string name="ds_touch_saved">Touch buttons saved</string>
+    <string name="ds_touch_discard">Leave the editor without saving the changes?</string>
+    <string name="ds_touch_discard_yes">Discard</string>
+    <string name="ds_touch_in_game">The editor opens over the game: start it, pause, then Edit touch buttons.</string>
+
+    <!-- Statistics screen (StatsScreen) -->
+    <string name="ds_stats_title">Statistics</string>
+    <string name="ds_stats_copy">Copy report</string>
+    <string name="ds_stats_share">Share</string>
+    <string name="ds_stats_save">Save .zip</string>
+    <string name="ds_stats_report">Report a problem</string>
+    <string name="ds_stats_none">no data yet</string>
+    <string name="ds_stats_session">Last session</string>
+    <string name="ds_stats_empty">Play a session: the numbers come from the game\'s own frame log.</string>
+    <string name="ds_stats_avg">Average fps</string>
+    <string name="ds_stats_low">1% low</string>
+    <string name="ds_stats_worst">Worst</string>
+    <string name="ds_stats_gpu">GPU frame</string>
+    <string name="ds_stats_scale">Render scale</string>
+    <string name="ds_stats_graph_note">%1$d readings, one every 2 s (green: on target, yellow: a little under, red: well under)</string>
+    <string name="ds_stats_history">Recent sessions</string>
+    <string name="ds_stats_total">All time</string>
+    <string name="ds_stats_playtime">Play time</string>
+    <string name="ds_stats_sessions">Sessions</string>
+    <string name="ds_stats_device">This device</string>
+    <string name="ds_stats_note">From the game\'s own frame log: nothing is estimated. The 1% low is the slowest frames of each reading.</string>
+    <string name="ds_dev_model">Phone</string>
+    <string name="ds_dev_android">Android</string>
+    <string name="ds_dev_soc">Chip</string>
+    <string name="ds_dev_gpu">GPU</string>
+    <string name="ds_dev_driver">Driver</string>
+    <string name="ds_dev_gles">OpenGL ES</string>
+    <string name="ds_dev_ram">Memory</string>
+    <string name="ds_dev_storage">Storage</string>
+    <string name="ds_dev_thermal">Temperature</string>
+    <string name="ds_dev_battery">Battery</string>
+    <string name="ds_dev_gpu_unknown">known after the first session</string>
+
+    <!-- Diagnostics and the report -->
+    <string name="ds_diag_busy">Preparing the diagnostics…</string>
+    <string name="ds_diag_saved">Diagnostics saved</string>
+    <string name="ds_diag_copied">Report copied</string>
+    <string name="ds_diag_failed">Could not make the diagnostics: %1$s</string>
+    <string name="ds_diag_subject">%1$s diagnostics</string>
+    <string name="ds_report_rate">How did the game run?</string>
+    <string name="ds_rate_ok">It ran well</string>
+    <string name="ds_rate_glitches">Graphics glitches or a black screen</string>
+    <string name="ds_rate_slow">It was slow</string>
+    <string name="ds_rate_crash">It crashed or froze</string>
+    <string name="ds_report_review">Review the report</string>
+    <string name="ds_report_review_note">This is all the report has (the game\'s logs go in the .zip). Nothing leaves the phone until you choose where it goes.</string>
+    <string name="ds_report_send">Send</string>
+    <string name="ds_report_email">Send by e-mail</string>
+    <string name="ds_report_consent_title">Send a report?</string>
+    <string name="ds_report_consent">The report goes to the developer\'s feedback server: the phone model, the Android version, the GPU and its driver, the app version, your rating and the report text above, with folder paths cut to their last part and e-mails, IP and MAC addresses and long ids removed. No game files, no name, no account. Send it?</string>
+    <string name="ds_report_sent">Report sent. Thank you!</string>
+    <string name="ds_report_not_sent">Not sent: %1$s</string>
+
+    <!-- Open game directly -->
+    <string name="ds_autostart_failed">The game closed while starting last time, so the home screen opened instead. "Open game directly" is still on (Options, About).</string>
+</resources>

@@ -1,24 +1,18 @@
 #!/bin/sh
-# Prepare DXVK native 1.9.2b (gfx/dxvk/prepare.py) and build the static library.
-#   tools/build_dxvk.sh host      -> build/dxvk-host/libhp_dxvk.a   (Linux x86-64, in hp-gfx:1)
-#   tools/build_dxvk.sh android   -> build/dxvk-android/libhp_dxvk.a (NDK arm64)
+# Builds DXVK's Direct3D 9 as a native Linux library (DXVK 3.1.1, dxvk-native, SDL3 window system) for the PC build:
+# private/dxvk/libdxvk_d3d9.so, which the runtime loads (runtime/src/d3d9/dxvk_bridge.c: private/build/usfiv ->
+# ../dxvk/libdxvk_d3d9.so; USF_DXVK_LIB to use another). The same setup as the Sonic & All-Stars Racing Transformed
+# PC port. The source goes to private/deps/dxvk (git clone of DXVK v3.1.1 the first time).
+# usage: sh tools/build_dxvk.sh        needs: meson, ninja, glslang, SDL3 (pkg-config sdl3)
 set -e
-ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
-T=${1:-host}
-git config --global --add safe.directory '*' 2>/dev/null || true
-SRC=build/dxvk-src
-if [ ! -f $SRC/PREPARE_SHA256 ] || [ "$(cat $SRC/PREPARE_SHA256)" != "$(sha256sum gfx/dxvk/prepare.py | cut -d' ' -f1)" ]; then
-  python3 gfx/dxvk/prepare.py third_party/dxvk-native $SRC
-  python3 gfx/dxvk/shaders.py $SRC
-fi
-if [ "$T" = host ]; then
-  cmake -S gfx/dxvk -B build/dxvk-host -G Ninja -DDXVK_SOURCE=$ROOT/$SRC -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ >/dev/null
-  ninja -C build/dxvk-host
-else
-  NDK=${ANDROID_NDK:-$(ls -d /sdk/ndk/* | tail -1)}
-  cmake -S gfx/dxvk -B build/dxvk-android -G Ninja -DDXVK_SOURCE=$ROOT/$SRC -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
-    -DANDROID_STL=c++_static >/dev/null
-  ninja -C build/dxvk-android
-fi
+SRC=private/deps/dxvk
+[ -d $SRC ] || git clone --branch v3.1.1 --depth 1 --recurse-submodules https://github.com/doitsujin/dxvk.git $SRC
+cd $SRC
+[ -d build-native ] || meson setup build-native --buildtype release -Denable_d3d9=true -Denable_d3d8=false \
+  -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false -Dnative_sdl3=enabled -Dnative_sdl2=disabled \
+  -Dnative_glfw=disabled > /dev/null
+nice -n 19 ninja -j4 -C build-native src/d3d9/libdxvk_d3d9.so.0 | tail -2
+cd - > /dev/null
+mkdir -p private/dxvk
+cp -L $SRC/build-native/src/d3d9/libdxvk_d3d9.so.0 private/dxvk/libdxvk_d3d9.so
+ls -la private/dxvk/libdxvk_d3d9.so

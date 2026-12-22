@@ -38,6 +38,7 @@ static void (*fn_at(uint32_t a))(CPU *) {
     return lo < TABLE_COUNT && TABLE[lo].addr == a ? TABLE[lo].fn : NULL;
 }
 static uint32_t text_lo, text_hi;
+uint32_t usf_ms(void) { return 0; }
 void (*usf_native_fn(uint32_t t))(CPU *) { return lifted_mode ? fn_at(t) : NULL; }
 int usf_is_native(uint32_t t) {
     if ((t < text_lo || t >= text_hi) && (t < THUNK_BASE || t >= THUNK_BASE + THUNK_SIZE)) stop(S_FAULT);  /* random data as code */

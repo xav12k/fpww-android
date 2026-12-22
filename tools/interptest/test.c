@@ -21,6 +21,7 @@
 uint8_t *usf_mem;                                    /* 0: guest addresses are host addresses here */
 int usf_is_native(uint32_t t) { return t == 0x7FF00000u; }
 void usf_native_call(CPU *c, uint32_t t) { (void)c; (void)t; abort(); }
+uint32_t usf_ms(void) { return 0; }
 void (*usf_native_fn(uint32_t t))(CPU *) { (void)t; return NULL; }
 void usf_unknown(CPU *c, uint32_t at, const char *why) { (void)c; printf("STOP %08x %s esp %08x entry %08x\n", at, why, c->esp, c->interp ? ((IFrame *)c->interp)->entry_esp : 0); exit(1); }
 void usf_cpuid(CPU *c, uint32_t *a, uint32_t *b, uint32_t *d, uint32_t *e) { (void)c; *a = *b = *d = *e = 0; }

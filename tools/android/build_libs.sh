@@ -43,5 +43,10 @@ CF="-O2 -g -fPIC -Wall -Wno-unused-parameter -Wno-bitwise-instead-of-logical -ff
     -Iruntime/include -Iruntime/src -Iruntime/src/d3d9 -I$W/SDL3/include -I$W/adrenotools-src/include"
 export CC CF O
 ls runtime/src/*.c runtime/src/d3d9/*.c | xargs -P "${JOBS:-4}" -I{} sh -c '$CC $CF -c "$1" -o "$O/$(basename "$1" .c).o"' _ {}
+# etcpak: DXT textures as ETC2 on GPUs without DXT (Mali; runtime/src/d3d9/dxvk_bcemu.c)
+fetch https://github.com/wolfpld/etcpak.git a43d6925bee49277945cf3e311e4a022ae0c2073 "$W/etcpak"
+for f in "$W/etcpak/ProcessRGB.cpp" "$W/etcpak/Tables.cpp" "$W/etcpak/Dither.cpp" runtime/src/d3d9/etc2_encode.cpp; do
+  "$TC/clang++" --target=aarch64-linux-android$API -O3 -fPIC -std=c++20 -w -I"$W/etcpak" -c "$f" -o "$O/etc_$(basename "$f" .cpp).o"
+done
 rm -f "$OUT/libruntime.a"; "$TC/llvm-ar" rcs "$OUT/libruntime.a" "$O"/*.o
 ls -la "$OUT"

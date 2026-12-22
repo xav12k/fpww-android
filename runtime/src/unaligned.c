@@ -4,8 +4,8 @@
  * also cross a 16-byte line. Mono patches the 4-byte displacement of a CALL with InterlockedExchange, at any address.
  * What it does: the operation again under one lock, with plain accesses: for the Interlocked functions (called with an
  * address), and for an ARM instruction that just faulted, wherever it is (interpreter, converted code).
- * What it does not do: finish a load-exclusive / store-exclusive loop on processors where the store at an odd address
- * fails without a fault (none with ARMv8.1's atomic instructions, which phones since 2018 have); make it atomic against a plain or an aligned access to a part of the same bytes.
+ * On processors without ARMv8.1's atomic instructions (before 2018) it finishes the load / store-exclusive loop.
+ * What it does not do: make it atomic against a plain or an aligned access to a part of the same bytes.
  */
 #include "unaligned.h"
 
@@ -30,8 +30,6 @@ uint32_t usf_unaligned_op(void *p, int op, uint32_t v, uint32_t expected) {
 
 #ifdef __aarch64__
 #include <ucontext.h>
-static __thread uint64_t held_at, held_v;                     /* the value a load-exclusive of this thread read */
-
 int usf_unaligned_fault(void *ucontext) {
     ucontext_t *uc = ucontext;
     uint32_t i = *(uint32_t *)(uintptr_t)uc->uc_mcontext.pc;
@@ -66,17 +64,67 @@ int usf_unaligned_fault(void *ucontext) {
         lk();
         memcpy(&old, p, z);
         ul();
-        held_at = at; held_v = old;
         SET(rt, old);
-    } else if ((i & 0x3FE07C00u) == 0x08007C00u) {            /* stxr, stlxr: done if the value is still the one read */
-        n = X(rt);
-        lk();
-        memcpy(&old, p, z);
-        int ok = held_at == at && old == held_v;
-        if (ok) memcpy(p, &n, z);
-        ul();
-        held_at = 0;
-        SET(rs, !ok);
+        /* the loop's other instructions, up to its store: a store at an odd address may fail without a fault (then the
+         * loop never ends), so it is done here. Only what compilers put there is known: add, sub, logic, cmp, branches. */
+        uint64_t *pc = (uint64_t *)&uc->uc_mcontext.pc;
+        int zf = 0;
+        for (int k = 0; k < 16; k++) {
+            *pc += 4;
+            uint32_t q = *(uint32_t *)(uintptr_t)*pc;
+            unsigned d = q & 31, a = q >> 5 & 31, b = q >> 16 & 31, sh = q >> 10 & 63;
+            uint64_t w = q >> 31 ? ~0ull : 0xFFFFFFFFull, u = X(a) & w, v = (X(b) & w) << sh & w, res;
+            if ((q & 0x3FE07C00u) == 0x08007C00u) {
+                size_t zz = (size_t)1 << (q >> 30);
+                n = X(d);
+                lk();
+                uint64_t now = 0;
+                memcpy(&now, p, zz);
+                int ok = now == old && zz == z;
+                if (ok) memcpy(p, &n, zz);
+                ul();
+                SET(b, !ok);
+                *pc += 4;
+                return 1;
+            }
+            if ((q & 0x1F200000u) == 0x0B200000u && (q >> 21 & 7) == 1) {      /* add, sub with an extended register (uxtb, uxth) */
+                unsigned ext = q >> 13 & 7;
+                uint64_t e = X(b);
+                e = ext == 0 ? (uint8_t)e : ext == 1 ? (uint16_t)e : ext == 2 ? (uint32_t)e : e;
+                res = (q >> 30 & 1 ? u - e : u + e) & w;
+                if (q >> 29 & 1) zf = !res;
+                if (d != 31) x[d] = res;
+            } else if ((q & 0x1FE00000u) == 0x0B000000u) {
+                res = (q >> 30 & 1 ? u - v : u + v) & w;
+                if (q >> 29 & 1) zf = !res;
+                if (d != 31) x[d] = res;
+            } else if ((q & 0x1FC00000u) == 0x0A000000u) {
+                if (q >> 21 & 1) v = ~v & w;
+                unsigned o = q >> 29 & 3;
+                res = o == 0 || o == 3 ? u & v : o == 1 ? u | v : u ^ v;
+                if (o == 3) zf = !res;
+                if (d != 31) x[d] = res;
+            } else if ((q & 0x1F800000u) == 0x11000000u) {     /* add, sub with a number */
+                v = (uint64_t)(q >> 10 & 0xFFFu) << (q >> 22 & 1 ? 12 : 0);
+                if (a == 31) return 0;
+                res = (q >> 30 & 1 ? u - v : u + v) & w;
+                if (q >> 29 & 1) zf = !res;
+                if (d != 31) x[d] = res;
+            } else if ((q & 0x1F800000u) == 0x12000000u) {     /* and, orr, eor, ands with a pattern */
+                unsigned len = 31u - (unsigned)__builtin_clz((q >> 22 & 1) << 6 | (~sh & 63u)), size = 1u << len, ones = (sh & (size - 1)) + 1, rot = b & 63u & (size - 1), o = q >> 29 & 3;
+                uint64_t e = ones == 64 ? ~0ull : (1ull << ones) - 1, em = size == 64 ? ~0ull : (1ull << size) - 1;
+                if (q >> 22 & 1) rot = q >> 16 & 63;
+                if (rot) e = (e >> rot | e << (size - rot)) & em;
+                for (unsigned g = size; g < 64; g *= 2) e |= e << g;
+                v = e & w;
+                res = o == 0 || o == 3 ? u & v : o == 1 ? u | v : u ^ v;
+                if (o == 3) zf = !res;
+                if (d != 31) x[d] = res;
+            } else if ((q & 0xFF00001Eu) == 0x54000000u) {     /* b.eq, b.ne: a compare that failed leaves the loop */
+                if (zf != (int)(q & 1)) { *pc += (uint64_t)((int64_t)((int32_t)(q << 8) >> 13) * 4); return 1; }
+            } else return 0;
+        }
+        return 0;
     } else if ((i & 0x3FFFFC00u) == 0x08DFFC00u) {            /* ldar */
         memcpy(&old, p, z);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);

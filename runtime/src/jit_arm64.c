@@ -61,6 +61,7 @@ static uint8_t prot[1u << 20];                                /* guest page is w
 static uint8_t forgot[1u << 20];                               /* how often a page's blocks were lost to a write */
 #define FORGET_MAX 60                                         /* then its code is interpreted: data beside it changes too often */
 static uint32_t pshift = 12;
+static uint32_t *step_n;                                      /* by opcode: 0..255, 256 + second byte of 0F; times the reg field */
 static uint32_t n_enter, n_none, n_top, n_step, n_forget;     /* counts for usf_jit_report */
 static uint8_t hot[1u << 18];
 static uint32_t bad[4096];                                    /* addresses that cannot be translated */
@@ -162,7 +163,7 @@ static void regs_in(void) { E(0x29405373u); E(0x29415B75u); E(0x29426377u); E(0x
 enum { P66 = 1, PF2 = 2, PF3 = 4, PLOCK = 8, PFS = 16, P67 = 32 };
 enum { K_STEP, K_END, K_NOP, K_ALU, K_ALU8, K_CMP16, K_TEST, K_TEST8, K_INCDEC, K_PUSHR, K_PUSHI, K_PUSHM, K_POPR, K_MOVRR, K_MOVLD, K_MOVST,
        K_MOVI, K_MOVMI, K_LEA, K_MOVX, K_XCHGR, K_CWDE, K_CDQ, K_SHI, K_SHC, K_NEG, K_NOT, K_IMUL2, K_MUL1, K_DIV, K_SETCC, K_CMOV, K_LEAVE,
-       K_JCC, K_JMP, K_JMPI, K_CALL, K_CALLN, K_CALLI, K_RET, K_ADCSBB, K_X87, K_FCOMI, K_ALU8M };
+       K_JCC, K_JMP, K_JMPI, K_CALL, K_CALLN, K_CALLI, K_RET, K_ADCSBB, K_X87, K_FCOMI, K_ALU8M, K_XLOAD, K_XSTORE };
 #define F_CF 1
 #define F_PF 2
 #define F_ZF 4
@@ -263,6 +264,15 @@ static void classify(I *x) {
     if (op == 0x0F) {
         u32 b = x->op2;
         if (b >= 0x80 && b <= 0x8F && !(x->pf & P66)) { x->imm += x->next; IS(K_JCC, cc_reads[(b & 15) >> 1], 0, 0); }
+        if (x->mod != 3 && !(x->pf & ~(P66 | PF2 | PF3 | PFS))) {   /* movss, movsd, movq: 4 or 8 bytes, the rest of the register 0 */
+            int p3 = x->pf & (P66 | PF2 | PF3);
+            x->rd = 0;
+            if ((b == 0x10 && p3 == PF3) || (b == 0x6E && p3 == P66)) { x->imm = 4; IS(K_XLOAD, 0, 0, 0); }
+            if ((b == 0x10 && p3 == PF2) || (b == 0x7E && p3 == PF3)) { x->imm = 8; IS(K_XLOAD, 0, 0, 0); }
+            if ((b == 0x11 && p3 == PF3) || (b == 0x7E && p3 == P66)) { x->imm = 4; IS(K_XSTORE, 0, 0, 0); }
+            if ((b == 0x11 && p3 == PF2) || (b == 0xD6 && p3 == P66)) { x->imm = 8; IS(K_XSTORE, 0, 0, 0); }
+            x->rd = F_ALL;
+        }
         if (!plain) { if (b >= 0x10 && b != 0xA2) { if (b != 0x2E && b != 0x2F) x->rd = 0; } return; }
         if (b >= 0x90 && b <= 0x9F) IS(K_SETCC, cc_reads[(b & 15) >> 1], 0, 0);
         if (b >= 0x40 && b <= 0x4F) IS(K_CMOV, cc_reads[(b & 15) >> 1], 0, 0);
@@ -479,7 +489,7 @@ static int analyse(u32 eip) {
             l &= ~y->wr;
         }
         if (l & end_live) x->mem = 1;
-        if (x->mem && (x->kind == K_FCOMI || x->kind == K_CMP16 || x->kind == K_ALU8 || x->kind == K_TEST8 || x->kind == K_SHI)) to_step(x);
+        if (x->mem && (x->kind == K_FCOMI || x->kind == K_CMP16 || x->kind == K_SHI)) to_step(x);        /* (K_ALU8 here: only cmp) */
     }
     return 1;
 }
@@ -550,8 +560,9 @@ static int get8(int r, int t) { ubfx(t, W(r & 3), r & 4 ? 8 : 0, 8); return t; }
 static void put8(int r, int s) { bfi(W(r & 3), s, r & 4 ? 8 : 0, 8); }
 static void push(int r) { sub_i(W(4), W(4), 4, 0, 17); M m = {0, W(4), 0}; st(4, r, m); }
 
+static int mf_size = 4;
 static void mem_flags(int fk, int r, int a, int b) {          /* the lazy flags in CPU; b < 0: none */
-    mov_i(17, FK(fk, 4));
+    mov_i(17, FK(fk, mf_size));
     stc(17, OFF(fk));
     stc(r, OFF(fr));
     if (a >= 0) stc(a, OFF(fa));
@@ -743,7 +754,18 @@ static void do_alu8(const I *x) {
         if (x->mod == 3) { dr = x->rm; d = get8(dr, 9); }
         else { m = addr(x, 8); ld(1, 0, 9, m); d = 9; }
     }
-    if (a == 7) { if (f) { cmp_top(8, d, s, x->imm); nz = N_SUB; } return; }
+    if (a == 7) {
+        if (f && x->mem) {
+            if (s < 0) { mov_i(11, x->imm & 0xFFu); s = 11; }
+            rr(SUB, 12, d, s);
+            logic_i(AND, 12, 12, 0xFFu, 13);
+            mf_size = 1;
+            mem_flags(FK_SUB, 12, d, s);
+            mf_size = 4;
+        }
+        if (f) { cmp_top(8, d, s, x->imm); nz = N_SUB; }
+        return;
+    }
     if (s < 0) { mov_i(11, x->imm & 0xFFu); s = 11; }
     rr(a == 0 ? ADD : a == 1 ? ORR : a == 4 ? AND : a == 5 ? SUB : EOR, 9, d, s);
     if (dr >= 0) put8(dr, 9); else st(1, 9, m);
@@ -907,6 +929,7 @@ static int one(const I *x) {                                  /* 1: the unit end
             if (x->op == 0xA8) a = get8(0, 9); else if (x->mod == 3) a = get8(x->rm, 9); else { ld(1, 0, 9, addr(x, 9)); a = 9; }
             if (x->imm & 0xFFu) logic_i(AND, 9, a, x->imm & 0xFFu, 13); else mov_i(9, 0);
         }
+        if (x->mem) { mf_size = 1; mem_flags(FK_LOGIC, 9, -1, -1); mf_size = 4; }
         lsl_i(9, 9, 24);
         rr(ANDS, ZR, 9, 9);
         nz = N_LOGIC;
@@ -1066,6 +1089,22 @@ static int one(const I *x) {                                  /* 1: the unit end
         return 0;
     }
     case K_X87: do_x87(x); return 0;
+    case K_XLOAD: case K_XSTORE: {
+        int keep = hp_use;
+        u32 at = OFF(xmm) + 16u * x->reg;
+        hp_use = 0;
+        M m = addr(x, 8);
+        hp_use = keep;
+        if (x->kind == K_XLOAD) {
+            if (x->imm == 4) ld(4, 0, 9, m); else E(0xF8604800u | (u32)m.reg << 16 | 28u << 5 | 9u);
+            E(0xF9000000u | at / 8 << 10 | 27u << 5 | 9u);
+            E(0xF9000000u | (at + 8) / 8 << 10 | 27u << 5 | ZR);
+        } else {
+            E(0xF9400000u | at / 8 << 10 | 27u << 5 | 9u);
+            if (x->imm == 4) st(4, 9, m); else E(0xF8204800u | (u32)m.reg << 16 | 28u << 5 | 9u);
+        }
+        return 0;
+    }
     case K_JCC: {
         int k = condition(cc_of(x));
         if (k == C_NEVER) return 0;
@@ -1086,8 +1125,15 @@ static int one(const I *x) {                                  /* 1: the unit end
     case K_JMPI: {
         int s = rm32(x, 0);
         xflush();
+        if (step_n) mov_i(2, x->at);
         mov_r(0, s);
-        if (x->mod == 3) { mov_i(1, JX_JUMP); uint32_t *b = hole(); b_to(b, exit_code); }              /* may leave this frame: the dispatcher looks */
+        /* `mov esp, ...; jmp reg` (Mono's way out of an exception) leaves this frame: the dispatcher looks at it. Any other
+         * jump through a register stays: C#'s `switch`, thousands a frame. */
+        int away = 0;
+        for (const I *y = in; y < x; y++)
+            if (!(y->op & 1) && (y->kind == K_MOVLD || y->kind == K_MOVRR)) continue;      /* (bytes: 4 is ah) */
+            else if ((y->kind == K_MOVLD || y->kind == K_LEA || (y->kind == K_MOVRR && y->op & 2)) ? y->reg == 4 : y->kind == K_MOVRR ? y->rm == 4 : y->kind == K_XCHGR ? y->reg == 4 || y->rm == 4 : y->kind == K_POPR ? (y->op & 7) == 4 : 0) away = 1;
+        if (x->mod == 3 && away) { mov_i(1, JX_JUMP); uint32_t *b = hole(); b_to(b, exit_code); }
         else lookup(JX_JUMP);
         return 1;
     }
@@ -1280,7 +1326,6 @@ __asm__(
 /* how often translated code leaves for C, since the last report (rough: not locked). USF_JIT_STATS=1: which
  * instructions the interpreter does for it, every 20 reports */
 const char *usf_jit_report(uint32_t frames);
-static uint32_t *step_n;                                      /* by opcode: 0..255, 256 + second byte of 0F; times the reg field */
 static void stepped(CPU *c, uint32_t at) {
     n_step++;
     if (step_n) {
@@ -1297,7 +1342,7 @@ const char *usf_jit_report(uint32_t frames) {
     snprintf(b, sizeof b, " | C# code: %u blocks, per frame %u entries, %u untranslated, %u x87, %u steps, %u pages lost", nblocks,
              (n_enter - e0) / frames, (n_none - n0) / frames, (n_top - t0) / frames, (n_step - s0) / frames, (n_forget - f0) / frames);
     e0 = n_enter; n0 = n_none; t0 = n_top; s0 = n_step; f0 = n_forget;
-    if (step_n && ++calls % 20 == 0)
+    if (step_n && (frames == 1 || ++calls % 20 == 0))
         for (int k = 0; k < 24; k++) {
             uint32_t m = 0;
             for (uint32_t i = 1; i < 512 * 9 * 4; i++) if (step_n[i] > step_n[m]) m = i;
@@ -1326,10 +1371,35 @@ uint32_t usf_jit_go(CPU *c, IFrame *f, uint32_t eip, uint32_t *kind) {
         ul();
         if (!b) { n_none++; *kind = JX_NEXT; return eip; }
         n_enter++;
+        if (step_n && !(n_enter & 0xFFFF)) {                  /* (without graphics nobody asks for the report) */
+            static uint32_t said;
+            uint32_t usf_ms(void), now = usf_ms();
+            if (now - said > 30000) { said = now; fprintf(stderr, "usf: %u ms%s\n", now, usf_jit_report(1)); }
+        }
         JitExit x = usf_jit_enter(c, b->code, usf_mem, usf_jc);
         eip = (uint32_t)x.a;
         uint32_t k = (uint32_t)(x.a >> 32);
         site = NULL;
+        if (step_n) {
+            static uint32_t kn[16][2], total;
+            static struct { uint32_t eip, n; } hotx[4096];
+            kn[k & 15][usf_is_native(eip)]++;
+            uint32_t h = (eip * 2654435761u) >> 20;
+            if (hotx[h].eip == eip) hotx[h].n++; else if (hotx[h].n) hotx[h].n--; else { hotx[h].eip = eip; hotx[h].n = 1; }
+            if (k == JX_JUMP) {                                 /* the instruction that jumped */
+                static uint32_t shown;
+                if (total % 100003 == 0 && shown++ < 30) {
+                    char t[80] = ""; int n = 0;
+                    for (uint32_t q = (uint32_t)x.b - 12; q < (uint32_t)x.b + 8; q++) n += snprintf(t + n, sizeof t - (size_t)n, q == (uint32_t)x.b ? " [%02x" : " %02x", *(uint8_t *)HOST(q));
+                    fprintf(stderr, "usf: jump exit at %08x: %s -> %08x, table has %08x\n", (uint32_t)x.b, t, eip, (uint32_t)usf_jc[eip & JC_MASK]);
+                }
+            }
+            if (++total % 3000000 == 0) {
+                for (int i = 0; i < 16; i++) if (kn[i][0] | kn[i][1]) fprintf(stderr, "usf: exits: kind %d: %u to C#, %u to native\n", i, kn[i][0], kn[i][1]);
+                memset(kn, 0, sizeof kn);
+                for (int q = 0; q < 14; q++) { int m = 0; for (int i = 1; i < 4096; i++) if (hotx[i].n > hotx[m].n) m = i; fprintf(stderr, "usf: exits: %u to %08x (kind now %d)\n", hotx[m].n, hotx[m].eip, k); hotx[m].n = 0; }
+            }
+        }
         if (k == JX_LINK) { site = (uint32_t *)(uintptr_t)x.b; continue; }
         if (k == JX_TOP) {
             n_top++;                                    /* made for another x87 state: once in a while make it anew */

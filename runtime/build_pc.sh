@@ -6,7 +6,7 @@ set -e
 cd "$(dirname "$0")/.."
 OUT=${OUT:-private/build}; SDL=${SDL:-/usr/local}; JOBS=${JOBS:-$(nproc)}
 mkdir -p "$OUT/obj"
-CF="-O2 -g -D_GNU_SOURCE -Wall -Wno-unused-parameter -Wno-bitwise-instead-of-logical -ffp-contract=off -fwrapv -fno-strict-aliasing -Iruntime/include -Iruntime/src -I$SDL/include"
+CF="-O2 -g -D_GNU_SOURCE -Wall -Wno-unused-parameter -Wno-bitwise-instead-of-logical -ffp-contract=off -fwrapv -fno-strict-aliasing -mllvm -fixup-byte-word-insts=0 -Iruntime/include -Iruntime/src -I$SDL/include"
 export CF OUT
 ls runtime/src/*.c ${EXTRA_SRC:-} | grep -v gpu_driver.c | xargs -P "$JOBS" -I{} sh -c 'o=$OUT/obj/$(basename "$1" .c).o; if [ ! -e "$o" ] || [ -n "$(find runtime "$1" -newer "$o" \( -name "*.h" -o -path "$1" \) -print -quit)" ]; then clang $CF -c "$1" -o "$o"; fi' _ {}
 clang -no-pie -o "$OUT/fpww" "$OUT"/obj/*.o -L"$SDL/lib" -Wl,-rpath,"$SDL/lib" -lSDL3 -lm -lpthread

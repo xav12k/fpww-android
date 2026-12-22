@@ -985,3 +985,14 @@ void usf_jump(CPU *c, uint32_t target, uint32_t esp0) {
 }
 void usf_fild64(CPU *c, uint32_t addr) { fild64(c, addr); }
 void usf_fistp64(CPU *c, uint32_t addr) { fistp64(c, addr); FPOP(); }
+void usf_x87_d9(CPU *c, uint32_t op) { x87_op(c, 0xD9, op, 0); }
+void usf_x87_mem(CPU *c, int what, uint32_t addr) {
+    switch (what) {
+    case 0: x87_op(c, 0xDD, 6 << 3, addr); break;              /* fnsave */
+    case 1: x87_op(c, 0xDD, 4 << 3, addr); break;              /* frstor */
+    case 2: x87_env_store(c, addr); break;
+    case 3: x87_env_load(c, addr); break;
+    case 4: fxsave(c, addr); break;
+    default: fxrstor(c, addr);
+    }
+}

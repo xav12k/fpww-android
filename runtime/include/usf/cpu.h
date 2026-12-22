@@ -87,6 +87,9 @@ void usf_guarded(CPU *c, void (*body)(CPU *));
 /* fild / fistp of 64-bit integers, exact beyond 53 bits when the value is only copied */
 void usf_fild64(CPU *c, uint32_t addr);
 void usf_fistp64(CPU *c, uint32_t addr);
+/* the x87 functions (sin, 2^x - 1, remainders...) by the second byte of D9 xx; environment and state in memory */
+void usf_x87_d9(CPU *c, uint32_t op);
+void usf_x87_mem(CPU *c, int what, uint32_t addr);
 uint64_t usf_rdtsc(void);
 /* cpuid: the runtime answers with a fixed, conservative x86 feature set (SSE2, no later extensions). */
 void usf_cpuid(CPU *c, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx);

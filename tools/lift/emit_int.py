@@ -210,8 +210,11 @@ def emit(ins, o):
     if any(op.type == 1 and o.regname(op.reg).startswith(("xmm", "st", "mm")) for op in ops):
         return None
     if m == "mov":
-        if any(op.type == 1 and o.regname(op.reg) in ("cs", "ds", "es", "fs", "gs", "ss") for op in ops):
-            raise Unsupported("segment register move")
+        SEG = {"cs": "0x23u", "ds": "0x2Bu", "es": "0x2Bu", "ss": "0x2Bu", "fs": "0x53u", "gs": "0x2Bu"}
+        if ops[0].type == 1 and o.regname(ops[0].reg) in SEG:
+            return []                                          # loading a selector: memory is flat
+        if ops[1].type == 1 and o.regname(ops[1].reg) in SEG:
+            return [o.write(ops[0], SEG[o.regname(ops[1].reg)])]
         return [o.write(ops[0], o.read(ops[1], ops[0].size))]
     if m == "movzx":
         return [o.write(ops[0], o.read(ops[1]))]
@@ -220,9 +223,15 @@ def emit(ins, o):
     if m == "lea":
         return [o.write(ops[0], o.addr(ops[1]))]
     if m == "push":
+        if ops[0].type == 1 and o.regname(ops[0].reg) in ("cs", "ds", "es", "fs", "gs", "ss"):
+            return ["esp -= 4u; W32(esp, 0x2Bu);"]
         if ops[0].size == 2:
-            raise Unsupported("push 16-bit")
+            return ["{ uint32_t t = %s; esp -= 2u; W16(esp, t); }" % o.read(ops[0], 2)]
         return ["{ uint32_t t = %s; esp -= 4u; W32(esp, t); }" % o.read(ops[0], 4)]
+    if m == "pop" and ops[0].type == 1 and o.regname(ops[0].reg) in ("ds", "es", "fs", "gs", "ss"):
+        return ["esp += 4u;"]
+    if m == "pop" and ops[0].size == 2:
+        return ["{ uint32_t t = R16(esp); esp += 2u; %s }" % o.write(ops[0], "t")]
     if m == "pop":
         return ["{ uint32_t t = R32(esp); esp += 4u; %s }" % o.write(ops[0], "t")]
     if m == "xchg":

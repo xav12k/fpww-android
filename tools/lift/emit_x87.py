@@ -18,8 +18,9 @@ MEM_OPS = {"fadd": "a + v", "fmul": "a * v", "fsub": "a - v", "fsubr": "v - a", 
 CONSTS = {"fldz": "0.0", "fld1": "1.0", "fldpi": "3.14159265358979323846", "fldl2e": "1.44269504088896340736",
           "fldl2t": "3.32192809488736234787", "fldlg2": "0.301029995663981195214",
           "fldln2": "0.693147180559945309417"}
-UNARY = {"fchs": "-a", "fabs": "fabs(a)", "fsqrt": "sqrt(a)", "fsin": "sin(a)", "fcos": "cos(a)",
-         "frndint": "x87_frndint(c, a)"}
+UNARY = {"fchs": "-a", "fabs": "fabs(a)", "fsqrt": "sqrt(a)", "frndint": "x87_frndint(c, a)"}
+SHARED = {"f2xm1": 0xF0, "fyl2x": 0xF1, "fptan": 0xF2, "fpatan": 0xF3, "fxtract": 0xF4, "fprem1": 0xF5, "fprem": 0xF8,
+          "fyl2xp1": 0xF9, "fsincos": 0xFB, "fscale": 0xFD, "fsin": 0xFE, "fcos": 0xFF}
 
 
 def _stidx(o, op):
@@ -126,20 +127,14 @@ def emit(ins, o):
         return ["FPUSH(%s);" % CONSTS[m]]
     if m in UNARY:
         return ["{ double a = ST(0); ST(0) = X87R(%s); }" % UNARY[m]]
-    if m == "fpatan":
-        return ["{ double v = X87R(atan2(ST(1), ST(0))); FPOP(); ST(0) = v; }"]
-    if m == "fptan":
-        return ["ST(0) = X87R(tan(ST(0)));", "FPUSH(1.0);"]
-    if m == "fscale":
-        return ["ST(0) = X87R(ldexp(ST(0), (int)trunc(ST(1))));"]
-    if m == "f2xm1":
-        return ["ST(0) = X87R(exp2(ST(0)) - 1.0);"]
-    if m == "fyl2x":
-        return ["{ double v = X87R(ST(1) * log2(ST(0))); FPOP(); ST(0) = v; }"]
-    if m == "fprem":
-        return ["{ double q = trunc(ST(0) / ST(1)); ST(0) = ST(0) - q * ST(1); c->fpu_sw &= ~0x0400u; }"]
-    if m == "fprem1":
-        return ["{ ST(0) = remainder(ST(0), ST(1)); c->fpu_sw &= ~0x0400u; }"]
+    if m in SHARED:                                          # one implementation for lifted and interpreted code
+        return ["usf_x87_d9(c, 0x%02Xu);" % SHARED[m]]
+    if m.startswith("fcmov"):
+        i = _stidx(o, ops[-1])
+        cc = {"b": "B", "e": "E", "be": "BE", "u": "P", "nb": "AE", "ne": "NE", "nbe": "A", "nu": "NP"}[m[5:]]
+        return ["if (CC_%s(fk, fr, fa, fb)) ST(0) = ST(%d);" % (cc, i)]
+    if m in ("fnsave", "frstor", "fnstenv", "fldenv", "fxsave", "fxrstor"):
+        return ["usf_x87_mem(c, %d, %s);" % (["fnsave", "frstor", "fnstenv", "fldenv", "fxsave", "fxrstor"].index(m), o.addr(ops[0]))]
     if m == "fnstsw":
         if ops and ops[0].type == 1:
             return [o.write_reg("ax", "x87_status(c)")]
@@ -158,6 +153,4 @@ def emit(ins, o):
         return []
     if m == "fxam":
         return ["c->fpu_sw = (c->fpu_sw & ~0x4700u) | x87_examine(ST(0));"]
-    if m.startswith("fcmov"):
-        raise Unsupported(m)
     raise Unsupported("x87 " + m)

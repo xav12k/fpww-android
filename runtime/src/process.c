@@ -244,6 +244,7 @@ uint32_t k32_SetLastError(CPU *c, uint32_t a) { set_last_error(c, ARG(0)); retur
 /* ---- command line, modules ---- */
 
 uint32_t k32_GetCommandLineA(CPU *c, uint32_t a) { (void)c; (void)a; return g_cmdline_a; }
+uint32_t k32_GetCommandLineW_addr(void) { return g_cmdline_w; }
 
 uint32_t k32_GetModuleHandleA(CPU *c, uint32_t a) {
     (void)c;

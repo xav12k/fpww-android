@@ -98,3 +98,12 @@ S("shell32.dll", SHGetFolderPathA, 5) S("shell32.dll", SHCreateDirectoryExA, 3)
 S("oleaut32.dll", SysFreeString, 1) S("oleaut32.dll", SysAllocString, 1)
 S("wmvcore.dll", WMCreateWriter, 2) S("wmvcore.dll", WMCreateProfileManager, 1)
 S("gdi32.dll", GetStockObject, 1) S("d3d9.dll", Direct3DCreate9, 1) S("dinput8.dll", DirectInput8Create, 5)
+
+/* ---- Fire Pro Wrestling World (Unity 5.6): batch 1 ---- */
+K(GetCommandLineW, 0) K(lstrlenA, 1) K(lstrcpyA, 2) K(lstrcpynA, 3) K(lstrcpynW, 3) K(GlobalAlloc, 2) K(GlobalLock, 1)
+K(GlobalUnlock, 1) K(LocalFree, 1) K(GlobalMemoryStatus, 1) K(VirtualProtect, 4) K(FlushInstructionCache, 3)
+K(GetVersion, 0) K(GetVersionExA, 1) K(VerifyVersionInfoW, 3) K(VerifyVersionInfoA, 3) K(GetUserDefaultUILanguage, 0)
+K(GetWindowsDirectoryW, 2) K(GetTempPathW, 2) K(GetComputerNameW, 2) K(GetCurrentDirectoryA, 2) K(SetDllDirectoryW, 1)
+K(GetEnvironmentVariableA, 3) K(ExpandEnvironmentStringsW, 3) K(ExpandEnvironmentStringsA, 3) K(GetLocalTime, 1)
+K(SwitchToThread, 0) K(DebugBreak, 0) K(SetConsoleCtrlHandler, 2) K(SetConsoleMode, 2) K(FlushConsoleInputBuffer, 1)
+K(GetProcessAffinityMask, 3) K(GetSystemPowerStatus, 1)

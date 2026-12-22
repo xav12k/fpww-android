@@ -82,6 +82,82 @@ def _mm(o, op):
     return "c->mm[%d]" % int(o.regname(op.reg)[2:])
 
 
+
+def _sat(kind, v):
+    """C expression clamping the int expression v to a lane type."""
+    lo, hi = {"u8": (0, 255), "s8": (-128, 127), "u16": (0, 65535), "s16": (-32768, 32767)}[kind]
+    return "({ int64_t v_ = (%s); v_ < %d ? %d : v_ > %d ? %d : v_; })" % (v, lo, lo, hi, hi)
+
+
+def _pint(m, nb, cnt=None):
+    """Body (C statements on XMM x (dest), y (source), t (result, zeroed)) of a packed-integer instruction over nb bytes
+    (16: SSE2, 8: MMX); None when m is not one of them. cnt: C expression of the shift count for the shift forms."""
+    nw, nd = nb // 2, nb // 4
+    sx, sy = "(int16_t)x.w[i]", "(int16_t)y.w[i]"
+    T = {
+        "punpcklbw": "for (int i = 0; i < %d; i++) { t.b[2*i] = x.b[i]; t.b[2*i+1] = y.b[i]; }" % (nb // 2),
+        "punpckhbw": "for (int i = 0; i < %d; i++) { t.b[2*i] = x.b[%d+i]; t.b[2*i+1] = y.b[%d+i]; }" % (nb // 2, nb // 2, nb // 2),
+        "punpcklwd": "for (int i = 0; i < %d; i++) { t.w[2*i] = x.w[i]; t.w[2*i+1] = y.w[i]; }" % (nw // 2),
+        "punpckhwd": "for (int i = 0; i < %d; i++) { t.w[2*i] = x.w[%d+i]; t.w[2*i+1] = y.w[%d+i]; }" % (nw // 2, nw // 2, nw // 2),
+        "punpckhdq": "for (int i = 0; i < %d; i++) { t.u[2*i] = x.u[%d+i]; t.u[2*i+1] = y.u[%d+i]; }" % (nd // 2, nd // 2, nd // 2),
+        "packuswb": "for (int i = 0; i < %d; i++) { t.b[i] = %s; t.b[%d+i] = %s; }" % (
+            nw, _sat("u8", sx), nw, _sat("u8", sy)),
+        "packsswb": "for (int i = 0; i < %d; i++) { t.b[i] = (uint8_t)(int8_t)%s; t.b[%d+i] = (uint8_t)(int8_t)%s; }" % (
+            nw, _sat("s8", sx), nw, _sat("s8", sy)),
+        "packssdw": "for (int i = 0; i < %d; i++) { t.w[i] = (uint16_t)(int16_t)%s; t.w[%d+i] = (uint16_t)(int16_t)%s; }" % (
+            nd, _sat("s16", "x.i[i]"), nd, _sat("s16", "y.i[i]")),
+        "pmulhuw": "for (int i = 0; i < %d; i++) t.w[i] = (uint16_t)(((uint32_t)x.w[i] * y.w[i]) >> 16);" % nw,
+        "pmulhw": "for (int i = 0; i < %d; i++) t.w[i] = (uint16_t)(((int32_t)%s * %s) >> 16);" % (nw, sx, sy),
+        "pmullw": "for (int i = 0; i < %d; i++) t.w[i] = (uint16_t)((uint32_t)x.w[i] * y.w[i]);" % nw,
+        "pmaddwd": "for (int i = 0; i < %d; i++) t.u[i] = (uint32_t)((int32_t)(int16_t)x.w[2*i] * (int16_t)y.w[2*i] + "
+                   "(int32_t)(int16_t)x.w[2*i+1] * (int16_t)y.w[2*i+1]);" % nd,
+        "pavgb": "for (int i = 0; i < %d; i++) t.b[i] = (uint8_t)(((unsigned)x.b[i] + y.b[i] + 1) >> 1);" % nb,
+        "pavgw": "for (int i = 0; i < %d; i++) t.w[i] = (uint16_t)(((unsigned)x.w[i] + y.w[i] + 1) >> 1);" % nw,
+        "paddusb": "for (int i = 0; i < %d; i++) t.b[i] = %s;" % (nb, _sat("u8", "(int)x.b[i] + y.b[i]")),
+        "psubusb": "for (int i = 0; i < %d; i++) t.b[i] = %s;" % (nb, _sat("u8", "(int)x.b[i] - y.b[i]")),
+        "paddusw": "for (int i = 0; i < %d; i++) t.w[i] = %s;" % (nw, _sat("u16", "(int)x.w[i] + y.w[i]")),
+        "psubusw": "for (int i = 0; i < %d; i++) t.w[i] = %s;" % (nw, _sat("u16", "(int)x.w[i] - y.w[i]")),
+        "paddsb": "for (int i = 0; i < %d; i++) t.b[i] = (uint8_t)(int8_t)%s;" % (nb, _sat("s8", "(int)(int8_t)x.b[i] + (int8_t)y.b[i]")),
+        "psubsb": "for (int i = 0; i < %d; i++) t.b[i] = (uint8_t)(int8_t)%s;" % (nb, _sat("s8", "(int)(int8_t)x.b[i] - (int8_t)y.b[i]")),
+        "paddsw": "for (int i = 0; i < %d; i++) t.w[i] = (uint16_t)(int16_t)%s;" % (nw, _sat("s16", "(int)%s + %s" % (sx, sy))),
+        "psubsw": "for (int i = 0; i < %d; i++) t.w[i] = (uint16_t)(int16_t)%s;" % (nw, _sat("s16", "(int)%s - %s" % (sx, sy))),
+        "pcmpgtb": "for (int i = 0; i < %d; i++) t.b[i] = ((int8_t)x.b[i] > (int8_t)y.b[i]) ? 0xFF : 0;" % nb,
+        "pcmpgtw": "for (int i = 0; i < %d; i++) t.w[i] = (%s > %s) ? 0xFFFF : 0;" % (nw, sx, sy),
+        "paddw": "for (int i = 0; i < %d; i++) t.w[i] = (uint16_t)(x.w[i] + y.w[i]);" % nw,
+        "psubw": "for (int i = 0; i < %d; i++) t.w[i] = (uint16_t)(x.w[i] - y.w[i]);" % nw,
+        "paddb": "for (int i = 0; i < %d; i++) t.b[i] = (uint8_t)(x.b[i] + y.b[i]);" % nb,
+        "psubb": "for (int i = 0; i < %d; i++) t.b[i] = (uint8_t)(x.b[i] - y.b[i]);" % nb,
+        "paddd": "for (int i = 0; i < %d; i++) t.u[i] = x.u[i] + y.u[i];" % nd,
+        "psubd": "for (int i = 0; i < %d; i++) t.u[i] = x.u[i] - y.u[i];" % nd,
+        "pcmpeqb": "for (int i = 0; i < %d; i++) t.b[i] = (x.b[i] == y.b[i]) ? 0xFF : 0;" % nb,
+        "pcmpeqw": "for (int i = 0; i < %d; i++) t.w[i] = (x.w[i] == y.w[i]) ? 0xFFFF : 0;" % nw,
+        "pcmpeqd": "for (int i = 0; i < %d; i++) t.u[i] = (x.u[i] == y.u[i]) ? ~0u : 0u;" % nd,
+        "pcmpgtd": "for (int i = 0; i < %d; i++) t.u[i] = (x.i[i] > y.i[i]) ? ~0u : 0u;" % nd,
+        "psadbw": "for (int g = 0; g < %d; g++) { unsigned sum = 0; for (int i = 0; i < 8; i++) { int a = x.b[8*g+i], b = y.b[8*g+i]; sum += a > b ? a - b : b - a; } t.q[g] = sum; }" % (nb // 8),
+        "pmaxsw": "for (int i = 0; i < %d; i++) t.w[i] = (%s > %s) ? x.w[i] : y.w[i];" % (nw, sx, sy),
+        "pminsw": "for (int i = 0; i < %d; i++) t.w[i] = (%s < %s) ? x.w[i] : y.w[i];" % (nw, sx, sy),
+        "pmaxub": "for (int i = 0; i < %d; i++) t.b[i] = (x.b[i] > y.b[i]) ? x.b[i] : y.b[i];" % nb,
+        "pminub": "for (int i = 0; i < %d; i++) t.b[i] = (x.b[i] < y.b[i]) ? x.b[i] : y.b[i];" % nb,
+    }
+    if m in T:
+        return T[m]
+    if m in ("psrlw", "psllw", "psraw", "psrld", "pslld", "psrad") and cnt is not None:
+        w = m[-1] == "w"
+        n, lane, bits = (nw, "w", 16) if w else (nd, "u", 32)
+        if m.startswith("psra"):
+            ex = "(uint%d_t)((int%d_t)x.%s[i] >> (k > %d ? %d : k))" % (bits, bits, "w" if w else "i", bits - 1, bits - 1)
+            if w:
+                ex = "(uint16_t)((int16_t)x.w[i] >> (k > 15 ? 15 : k))"
+            else:
+                return "{ uint64_t k = %s; for (int i = 0; i < %d; i++) t.i[i] = x.i[i] >> (k > 31 ? 31 : k); }" % (cnt, n)
+        elif m.startswith("psrl"):
+            ex = "k > %d ? 0 : (uint%d_t)(x.%s[i] >> k)" % (bits - 1, bits, lane)
+        else:
+            ex = "k > %d ? 0 : (uint%d_t)(x.%s[i] << k)" % (bits - 1, bits, lane)
+        return "{ uint64_t k = %s; for (int i = 0; i < %d; i++) t.%s[i] = %s; }" % (cnt, n, lane, ex)
+    return None
+
+
 def _mmx(m, ins, o):
     """MMX on 64-bit registers c->mm[]: the forms Crypto++ uses."""
     ops = ins.operands
@@ -126,6 +202,11 @@ def _mmx(m, ins, o):
         sign = "+" if m == "paddd" else "-"
         return ["{ uint64_t y = %s; uint32_t lo = (uint32_t)%s %s (uint32_t)y, hi = (uint32_t)(%s >> 32) %s (uint32_t)(y >> 32); "
                 "%s = lo | ((uint64_t)hi << 32); }" % (src64(s), D, sign, D, sign, D)]
+    cnt = ("(uint64_t)%d" % s.imm) if (s is not None and s.type == 2) else (src64(s) if s is not None else None)
+    body = _pint(m, 8, cnt)
+    if body is not None:
+        return ["{ XMM x = {0}, y = {0}, t = {0}; x.q[0] = %s; y.q[0] = %s; %s %s = t.q[0]; }" % (
+            D, src64(s) if (s is not None and s.type != 2) else "0", body, D)]
     raise Unsupported("MMX " + m)
 
 
@@ -298,4 +379,22 @@ def emit(ins, o):
         return [o.write(d, "%s.w[%d]" % (_x(o, s), ops[2].imm & 7), 4)]
     if m == "pinsrw":
         return ["%s.w[%d] = (uint16_t)%s;" % (D, ops[2].imm & 7, o.read(s, 2))]
+    if m in ("rcpps", "rsqrtps"):
+        expr = "1.0f / v" if m == "rcpps" else "1.0f / sqrtf(v)"
+        return ["{ XMM y = %s, t; for (int i = 0; i < 4; i++) { float v = y.f[i]; t.f[i] = %s; } %s = t; }" % (_src128(o, s), expr, D)]
+    if m in ("pshuflw", "pshufhw"):
+        imm = ops[2].imm
+        sel = [(imm >> (2 * i)) & 3 for i in range(4)]
+        off = 0 if m == "pshuflw" else 4
+        return ["{ XMM y = %s, t = y; t.w[%d] = y.w[%d]; t.w[%d] = y.w[%d]; t.w[%d] = y.w[%d]; t.w[%d] = y.w[%d]; %s = t; }" % (
+            _src128(o, s), off, off + sel[0], off + 1, off + sel[1], off + 2, off + sel[2], off + 3, off + sel[3], D)]
+    cnt = None
+    if m[:3] in ("psl", "psr") and m[-1] in "wdq" and s is not None:
+        if s.type == 2:
+            cnt = "(uint64_t)%d" % s.imm
+        else:
+            cnt = "%s.q[0]" % _x(o, s) if _is_xmm(o, s) else "R64(%s)" % o.addr(s)
+    body = _pint(m, 16, cnt)
+    if body is not None and D is not None:
+        return ["{ XMM x = %s, y = %s, t = {0}; %s %s = t; }" % (D, _src128(o, s) if (s is not None and s.type != 2) else "(XMM){0}", body, D)]
     raise Unsupported("SSE " + m)

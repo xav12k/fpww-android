@@ -10,12 +10,14 @@ cd "$(dirname "$0")/../.."
 BT=$(ls -d "$ANDROID_HOME"/build-tools/3[4-9]* | sort -V | tail -1); JAR=$(ls -d "$ANDROID_HOME"/platforms/android-3[4-9]/android.jar | sort -V | tail -1)
 W=$(mktemp -d); mkdir -p "$W/gen" "$W/classes" "$W/sdl"
 VERSION=${VERSION:-0.1}; VERSION_CODE=${VERSION_CODE:-1}
-cp -r android/assets "$W/assets"
+cp -r android/assets "$W/assets"; cp -r android/res "$W/res"
 if [ -n "$PUBLIC" ]; then
   [ "$(stat -c %s "$SO/libmain.so")" -lt 12000000 ] || { echo "libmain.so is too large: converted game code inside?"; exit 1; }
   echo "$VERSION" > "$W/assets/public.txt"
+  sed -i 's#<string name="app_name">.*</string>#<string name="app_name">FPW Android</string>#' "$W/res/values/strings.xml"
+  grep -q "FPW Android" "$W/res/values/strings.xml"
 fi
-"$BT/aapt2" compile --dir android/res -o "$W/res.zip"
+"$BT/aapt2" compile --dir "$W/res" -o "$W/res.zip"
 "$BT/aapt2" link -o "$W/base.apk" -I "$JAR" --manifest android/AndroidManifest.xml --java "$W/gen" -A "$W/assets" \
   --min-sdk-version 29 --target-sdk-version 34 --version-code "$VERSION_CODE" --version-name "$VERSION" "$W/res.zip"
 cp -r "$L/sdl-java/." "$W/sdl/"

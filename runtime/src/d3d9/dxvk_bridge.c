@@ -106,17 +106,9 @@ int dxb_enabled(void) {
     /* cachedWriteOnlyBuffers: the dynamic buffers in cached system memory, not video memory mapped over PCIe. The
      * bridge copies the game's vertices into them at each draw (3 MB a frame in a race), and those writes ran at
      * about 1 GB/s into video memory (13% of the game thread); the GPU reading 3 MB a frame from RAM costs nothing. */
-    /* evictManagedOnUnlock (Android): a managed texture's system-memory copy is dropped once it is on the GPU. A phone's
-     * GPU shares the RAM, so that copy doubled every texture (the Redmi 10C, 4 GB, swapped itself to 1 fps); the
-     * bridge keeps its own guest copy for the game's locks. */
-    snprintf(cfg, sizeof cfg, "d3d9.cachedWriteOnlyBuffers = True; d3d9.presentInterval = %d; d3d9.maxFrameRate = %d%s",
-             interval, limit > 0 ? limit : 0,
-#ifdef __ANDROID__
-             getenv("USF_EVICT") && !strcmp(getenv("USF_EVICT"), "0") ? "" : "; d3d9.evictManagedOnUnlock = True"
-#else
-             ""
-#endif
-             );
+    /* (a managed texture's system-memory copy goes some frames after its upload: gfx/patches/15_evict.patch) */
+    snprintf(cfg, sizeof cfg, "d3d9.cachedWriteOnlyBuffers = True; d3d9.presentInterval = %d; d3d9.maxFrameRate = %d",
+             interval, limit > 0 ? limit : 0);
     setenv("DXVK_CONFIG", cfg, 0);
 #ifdef __ANDROID__
     /* dxvk-native 1.9.2b (Android) reads no DXVK_CONFIG, only a file (DXVK_CONFIG_FILE or ./dxvk.conf): without it

@@ -68,6 +68,8 @@ class FuncLifter:
         self.starts, self.noreturn = starts, noreturn
         self.tables = {t.jump_at: t for t in f.tables}
         self.partial = []
+        self.uses_esp0 = False
+        self.kind = ""
 
     def decode(self, a):
         off = a - self.img.text_start
@@ -83,7 +85,12 @@ class FuncLifter:
             return "goto L_%08X;" % t
         if t in self.starts:
             return self.tail(t)
-        return "usf_unknown(c, %s, \"jump outside the function\");" % hexu(t)
+        return self.leave(t)
+
+    def leave(self, t):
+        """the rest of the function runs in the interpreter, from address t (int) or C expression t"""
+        self.uses_esp0 = True
+        return "{ %s usf_jump(c, %s, esp0); return; }" % (SYNC, hexu(t) if isinstance(t, int) else t)
 
     def control(self, ins, o):
         """C for a control-flow instruction, or None if it is not one."""
@@ -109,8 +116,7 @@ class FuncLifter:
                     tg |= {x for x in (self.img.u32(tab.table + k) for k in range(-64, 0, 4)) if x is not None}
                 cases = " ".join("case %s: %s" % (hexu(t), self.goto(t)) for t in sorted(tg)
                                  if t in self.f.insns or t in self.starts)   # a target that is a start: tail call
-                return ["{ uint32_t t = %s; switch (t) { %s default: %s usf_icall(c, t); return; } }"
-                        % (target, cases, SYNC)]
+                return ["{ uint32_t t = %s; switch (t) { %s default: %s } }" % (target, cases, self.leave("t"))]
             m_ = op.mem if op.type == X.X86_OP_MEM else None
             if m_ is not None and m_.base == 0 and m_.index != 0 and m_.scale == 4 and \
                     self.img.in_text(m_.disp & 0xFFFFFFFF):
@@ -121,9 +127,8 @@ class FuncLifter:
                 cases = " ".join("case %s: %s" % (hexu(t), self.goto(t)) for t in sorted(x for x in near if x is not None)
                                  if t in self.f.insns or t in self.starts)
                 if cases:
-                    return ["{ uint32_t t = %s; switch (t) { %s default: %s usf_icall(c, t); return; } }"
-                            % (target, cases, SYNC)]
-            return ["{ uint32_t t = %s; %s usf_icall(c, t); return; }" % (target, SYNC)]
+                    return ["{ uint32_t t = %s; switch (t) { %s default: %s } }" % (target, cases, self.leave("t"))]
+            return ["{ uint32_t t = %s; %s }" % (target, self.leave("t"))]
         if m == "call":
             op = ops[0]
             push = "esp -= 4u; W32(esp, %s);" % hexu(nxt)
@@ -131,8 +136,7 @@ class FuncLifter:
                 t = op.imm & 0xFFFFFFFF
                 if t == nxt:                                        # call $+5: pushes its own address (get EIP)
                     return [push]
-                after = " usf_unknown(c, %s, \"returned from a no-return call\");" % hexu(nxt) \
-                    if t in self.noreturn else ""
+                after = " " + self.leave(nxt) if t in self.noreturn else ""
                 if t in self.starts:
                     return ["%s %s %s(c); %s%s" % (push, SYNC, fname(t), LOAD, after)]
                 return ["%s %s usf_icall(c, %s); %s%s" % (push, SYNC, hexu(t), LOAD, after)]
@@ -182,13 +186,14 @@ class FuncLifter:
                             break
                     if stmts is None:
                         raise Unsupported(ins.mnemonic)
-                    if ins.mnemonic in ("int3", "ud2", "hlt"):
+                    if ins.mnemonic in ("int3", "ud2", "hlt"):      # an exception: the interpreter raises it
+                        stmts = [self.leave(ins.address)]
                         terminal = True
             except Unsupported as e:
                 # only this instruction stops (with its address); the function's other paths stay lifted
                 # (e.g. Crypto++ keeps AES-NI and plain paths in one function and picks one by CPUID)
                 self.partial.append(str(e))
-                stmts = ["usf_unknown(c, %s, \"not lifted: %s\");" % (hexu(ins.address), str(e).replace('"', "'"))]
+                stmts = ["/* not lifted: %s */ %s" % (str(e).replace("*/", ""), self.leave(ins.address))]
                 terminal = True
             if ins.mnemonic == "call" and ins.operands[0].type == X.X86_OP_IMM and \
                     (ins.operands[0].imm & 0xFFFFFFFF) in self.noreturn:
@@ -202,14 +207,44 @@ class FuncLifter:
                     elif nxt in self.starts:
                         body.append("    " + self.tail(nxt))
                     else:
-                        body.append("    usf_unknown(c, %s, \"ran off the end of the function\");" % hexu(nxt))
-        head = ["void %s(CPU *c) {" % fname(f.start),
+                        body.append("    " + self.leave(nxt))
+        guarded = any(self.touches_seh(ins) for ins in decoded)
+        if guarded:
+            self.kind = "guarded"
+        elif self.switches_stack(decoded):
+            self.kind = "interpreted"
+            return "void %s(CPU *c) { usf_interp(c, %s); }   /* switches stacks */\n" % (fname(f.start), hexu(f.start))
+        name = fname(f.start) + ("_body" if guarded else "")
+        head = ["%svoid %s(CPU *c) {" % ("static " if guarded else "", name),
                 "    uint32_t " + ", ".join("%s = c->%s" % (r, r) for r in REGS) + ";",
                 "    uint32_t fk = c->fk, fr = c->fr, fa = c->fa, fb = c->fb;",
                 "    (void)fk; (void)fr; (void)fa; (void)fb;"]
+        if self.uses_esp0:
+            head.append("    const uint32_t esp0 = esp;")
         if addrs[0] != f.start:
             head.append("    goto L_%08X;" % f.start)
-        return "\n".join(head + body + ["}"]) + "\n"
+        tail = ["}"]
+        if guarded:
+            tail.append("void %s(CPU *c) { usf_guarded(c, %s); }" % (fname(f.start), name))
+        return "\n".join(head + body + tail) + "\n"
+
+    @staticmethod
+    def touches_seh(ins):
+        """installs or removes an exception handler (writes fs:[0]): the function can be entered again in the middle"""
+        for op in ins.operands:
+            if op.type == X.X86_OP_MEM and op.mem.segment == X.X86_REG_FS and op.mem.base == 0 and op.mem.index == 0 \
+                    and op.mem.disp == 0:
+                return True
+        return False
+
+    @staticmethod
+    def switches_stack(decoded):
+        """longjmp and the C++ runtime's "continue at the catch block": loads esp from elsewhere, then jumps to a register"""
+        loads = any(i.mnemonic in ("mov", "xchg") and i.operands[0].type == X.X86_OP_REG and i.operands[0].reg == X.X86_REG_ESP
+                    and not (i.operands[1].type == X.X86_OP_REG and i.operands[1].reg == X.X86_REG_EBP) for i in decoded
+                    if len(i.operands) == 2)
+        jumps = any(i.mnemonic == "jmp" and i.operands[0].type != X.X86_OP_IMM for i in decoded)
+        return loads and jumps
 
 
 def main():
@@ -238,6 +273,7 @@ def main():
     import bisect
     os.makedirs(a.out, exist_ok=True)
     reasons, lifted, failed, chunks = collections.Counter(), 0, [], []
+    kinds = collections.Counter()
     cur = []
     for s in todo:
         i = bisect.bisect_right(nexts, s)
@@ -254,14 +290,15 @@ def main():
             fl = FuncLifter(img, md, f, starts, noreturn)
             cur.append(fl.lift())
             lifted += 1
+            kinds[fl.kind or "plain"] += 1
             for why in fl.partial:
                 reasons["(one instruction) " + why] += 1
         except (Unsupported, KeyError, IndexError, ValueError, TypeError, AttributeError) as e:
             why = str(e) if isinstance(e, Unsupported) else "lifter error: %s %s" % (type(e).__name__, e)
             reasons[why] += 1
             failed.append((s, why))
-            cur.append("void %s(CPU *c) { usf_unknown(c, %s, \"not lifted: %s\"); }\n" % (
-                fname(s), hexu(s), why.replace('"', "'")))
+            cur.append("void %s(CPU *c) { usf_interp(c, %s); }   /* not lifted: %s */\n" % (
+                fname(s), hexu(s), why.replace("*/", "")))
         if len(cur) >= a.per_file:
             chunks.append(cur)
             cur = []
@@ -285,6 +322,7 @@ def main():
     total = lifted + len(failed)
     print("functions: %d, lifted %d (%.2f%%), stubs %d; %d files in %s; %.0f s" % (
         total, lifted, 100.0 * lifted / max(total, 1), len(failed), len(chunks), a.out, time.time() - t0))
+    print("kinds: " + ", ".join("%s %d" % k for k in kinds.most_common()))
     print("not handled yet (functions):")
     for why, n in reasons.most_common(25):
         print("  %6d  %s" % (n, why))

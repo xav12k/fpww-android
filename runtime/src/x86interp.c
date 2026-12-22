@@ -172,7 +172,7 @@ static struct sigaction old_segv, old_bus;
 static void on_segv(int sig, siginfo_t *si, void *uc) {
     CPU *c = g_cpu;
     uint8_t *at = si->si_addr;
-    if (c && c->interp && !c->in_hle && at >= usf_mem && at < usf_mem + (1ull << 32) + 64) {
+    if (c && c->interp && !c->in_hle && !((IFrame *)c->interp)->native && at >= usf_mem && at < usf_mem + (1ull << 32) + 64) {
         IFrame *f = c->interp;
         f->fault_code = 0xC0000005u;                         /* STATUS_ACCESS_VIOLATION */
         f->fault_addr = (uint32_t)(at - usf_mem);
@@ -909,7 +909,9 @@ static __attribute__((noinline)) void run(CPU *c, IFrame *f, uint32_t eip) {
         if (UNLIKELY(usf_is_native(t))) {
             PUSH32(v);
             TRAIL(t);
+            f->native = 1;
             usf_native_call(c, t);
+            f->native = 0;
             p = M + v;
             continue;
         }
@@ -923,7 +925,9 @@ static __attribute__((noinline)) void run(CPU *c, IFrame *f, uint32_t eip) {
         TRAIL(t);
         if (UNLIKELY(usf_is_native(t))) {                                    /* a tail call out of the interpreter */
             v = R32(c->esp);
+            f->native = 1;
             usf_native_call(c, t);
+            f->native = 0;
             t = v;
             goto returned;
         }
@@ -935,7 +939,9 @@ static __attribute__((noinline)) void run(CPU *c, IFrame *f, uint32_t eip) {
         if (UNLIKELY(c->esp > f->entry_esp + 64u)) usf_goto_guest(c, t);
         if (UNLIKELY(usf_is_native(t))) {                                    /* push address; ret */
             v = R32(c->esp);
+            f->native = 1;
             usf_native_call(c, t);
+            f->native = 0;
             t = v;
             goto returned;
         }
@@ -944,15 +950,22 @@ static __attribute__((noinline)) void run(CPU *c, IFrame *f, uint32_t eip) {
     }
 }
 
-void usf_interp(CPU *c, uint32_t target) {
+static void interp_frame(CPU *c, uint32_t target, uint32_t entry, void (*body)(CPU *)) {
     IFrame f;
     f.prev = c->interp;
-    f.entry_esp = c->esp;
-    f.ret = R32(c->esp);
+    f.entry_esp = entry;
+    f.ret = R32(entry);
     f.resume = target;
     f.cur = usf_mem + target;
+    f.native = body != NULL;
     int why = _setjmp(f.jb);
     c->interp = &f;                             /* also after a jump from an inner frame */
+    if (!why && body) {
+        body(c);
+        c->interp = f.prev;
+        return;
+    }
+    f.native = 0;
     if (why == IJ_FAULT) {
         uint32_t info[2] = {f.fault_write, f.fault_addr};
         uint32_t at = (uint32_t)(f.cur - usf_mem);
@@ -962,3 +975,13 @@ void usf_interp(CPU *c, uint32_t target) {
     run(c, &f, f.resume);
     c->interp = f.prev;
 }
+
+void usf_interp(CPU *c, uint32_t target) { interp_frame(c, target, c->esp, NULL); }
+void usf_guarded(CPU *c, void (*body)(CPU *)) { interp_frame(c, 0, c->esp, body); }
+void usf_jump(CPU *c, uint32_t target, uint32_t esp0) {
+    if (c->esp > esp0 + 64u) usf_goto_guest(c, target);        /* leaves this function's frame */
+    if (usf_is_native(target)) usf_native_call(c, target);     /* a tail call */
+    else interp_frame(c, target, esp0, NULL);
+}
+void usf_fild64(CPU *c, uint32_t addr) { fild64(c, addr); }
+void usf_fistp64(CPU *c, uint32_t addr) { fistp64(c, addr); FPOP(); }

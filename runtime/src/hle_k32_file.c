@@ -9,7 +9,6 @@
  * original is copied there first), and later reads of that path see the copy.
  * What it does not do: share modes, locking, real asynchronous I/O, or list the copies in find-first/next.
  */
-#define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

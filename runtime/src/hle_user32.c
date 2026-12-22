@@ -533,6 +533,19 @@ uint32_t u32_EnumDisplaySettingsA(CPU *c, uint32_t a) {
     W32(p + 104, 32); W32(p + 108, w); W32(p + 112, h); W32(p + 120, 60);
     return 1;
 }
+uint32_t usf_mode_count(void);
+int usf_mode_get(uint32_t i, uint32_t *w, uint32_t *h);
+int usf_mode_get(uint32_t i, uint32_t *w, uint32_t *h) {      /* the same list for Direct3D; 0xFFFFFFFF: the current one */
+    uint32_t sw = scr_w(), sh = scr_h(), k = 0;
+    *w = sw; *h = sh;
+    if (i == 0xFFFFFFFFu) return 1;
+    for (uint32_t m = 0; m < sizeof modes / sizeof modes[0]; m++) {
+        if (modes[m][0] > sw || modes[m][1] > sh || (modes[m][0] == sw && modes[m][1] == sh)) continue;
+        if (k++ == i) { *w = modes[m][0]; *h = modes[m][1]; return 1; }
+    }
+    return i == k;
+}
+uint32_t usf_mode_count(void) { uint32_t w, h, n = 0; while (usf_mode_get(n, &w, &h)) n++; return n; }
 uint32_t u32_ChangeDisplaySettingsA(CPU *c, uint32_t a) { (void)c; (void)a; return 0; }
 uint32_t u32_EnumDisplayDevicesA(CPU *c, uint32_t a) {
     uint32_t p = ARG(2);

@@ -6,9 +6,8 @@
  * (dxvk_sigs.c) and calls DXVK's method through its vtable. Locks hand the game a copy in guest memory (DXVK's
  * memory is outside the 4 GiB guest window) that is written back on Unlock.
  * The bridge is dxvk_bridge.c (loading, wrappers, calls, special methods), dxvk_locks.c (locks, buffers, draws),
- * dxvk_present.c (statistics, captures, movies) and dxvk_d3dx.c (D3DX textures); from the Sonic & All-Stars Racing
- * Transformed PC port. It is the renderer: USF_DXVK=0 selects the runtime's old one (runtime/src/vk).
- * What it does not do: the old renderer's 2D rescaling for ultrawide (the 3D Hor+ patch is kept).
+ * dxvk_bcemu.c (DXT textures on GPUs without them) and dxvk_present.c (statistics, captures); by BelmanteGu, from the
+ * Ultra Street Fighter IV PC recompilation, used with permission.
  */
 #ifndef USF_DXVK_BRIDGE_H
 #define USF_DXVK_BRIDGE_H
@@ -44,10 +43,6 @@ typedef struct {
     uint32_t rb_n;             /* readbacks made */
     int rb_open, rb_off;       /* a readback lock is open (no DXVK lock to undo); -1: readback not possible */
     Lock *locks;
-    uint32_t vs_hash;          /* vertex shaders: FNV-1a of the game's bytecode (dxvk_aspect.c) */
-    int patched;               /* vertex shaders: rewritten to scale the position by c[aspect_reg] */
-    int aspect_reg;
-    int16_t pos_off, pos_kind; /* vertex declarations: the position's offset and kind (2..4 floats, -4 pretransformed) */
     uint32_t usage;            /* textures: level 0's usage, once asked (usage_known) */
     int usage_known;
     uint32_t bcfmt;            /* a DXT texture / surface made as RGBA8 on a GPU without BC (dxvk_bcemu.c): its format */
@@ -68,9 +63,6 @@ uint32_t dxb_device_guest(void);
 typedef uint64_t (*DxbFn)(void *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                           uint64_t, uint64_t, uint64_t);
 static inline DxbFn dxb_method(void *nat, int slot) { return ((DxbFn *)*(void **)nat)[slot]; }
-
-uint32_t dxb_d3dx_texture(CPU *c, uint32_t device, uint32_t src, uint32_t size, uint32_t levels, uint32_t usage,
-                          uint32_t pool, uint32_t info, uint32_t out, int kind);   /* dxvk_d3dx.c */
 
 /* ---- shared between the bridge's files ---- */
 #include <pthread.h>
@@ -94,16 +86,6 @@ uint32_t dxb_unlock_buffer(Wrap *w);
 void dxb_flush_range(Wrap *w, uint32_t lo, uint32_t hi);
 void dxb_flush_draw(int indexed, uint32_t type, int32_t base, uint32_t first, uint32_t num, uint32_t start_index,
                     uint32_t prims);
-/* dxvk_aspect.c: ultrawide 2D */
-uint32_t *dxb_aspect_patch(const uint32_t *code, uint32_t *n, uint32_t *n_orig, int *reg);
-uint32_t dxb_aspect_hash(const uint32_t *code, uint32_t ntok);
-void dxb_aspect_device(uint32_t w, uint32_t h);
-void dxb_aspect_frame_end(void);
-void dxb_aspect_decl(Wrap *d, uint32_t elems);
-void dxb_aspect_track(int slot, CPU *c, uint32_t a);
-void dxb_aspect_dirty(void);
-int dxb_aspect_before_draw(void *dev, int slot, CPU *c, uint32_t a);
-void dxb_aspect_after_draw(void *dev);
 /* dxvk_bcemu.c: DXT textures on GPUs without BC formats */
 void dxe_probe(void *d3d9);
 int dxe_on(void);
@@ -114,7 +96,5 @@ uint32_t dxe_rows_per_pitch(void);   /* lines per DXVK lock pitch: 1 (ETC2: a bl
 void dxe_decode(uint32_t fmt, const uint8_t *src, uint32_t gp, uint32_t rows, uint8_t *dst, uint32_t np, uint32_t w, uint32_t h);
 /* dxvk_present.c */
 void dxb_after_present(void *dev, void *chain);
-void dxb_movie_draw(void *dev, void *chain);
-void dxb_toast_draw(void *dev, void *chain);      /* ach_toast.c: the achievement toast, before Present */
 
 #endif

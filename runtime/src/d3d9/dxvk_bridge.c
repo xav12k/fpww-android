@@ -1,18 +1,14 @@
-/* The DXVK bridge (see dxvk_bridge.h): loading, the wrappers, the generic call through a method's signature, and
- * the methods that need more than a signature. From the Sonic & All-Stars Racing Transformed PC port, where it
- * replaced the own renderer; here too DXVK native is the renderer (USF_DXVK=0 keeps the old one for comparisons).
+/* The DXVK bridge (see dxvk_bridge.h): loading, the wrappers, the generic call through a method's signature, and the
+ * methods that need more than a signature.
  *
- * What it does: loads libdxvk_d3d9.so (USF_DXVK_LIB; else private/dxvk/libdxvk_d3d9.so next to the build on the PC,
- * the app's own library folder on Android) with DXVK_WSI_DRIVER=SDL3 (a window handle is the SDL_Window the runtime
- * made); Direct3DCreate9 returns a wrapper of DXVK's IDirect3D9. Special methods: QueryInterface/AddRef/Release,
- * the display modes (the runtime's list: the phone shapes and ultrawide, as the own renderer gave),
+ * What it does: loads libdxvk_d3d9.so (USF_DXVK_LIB; else next to the program on the PC, the app's own library folder
+ * on Android) with DXVK_WSI_DRIVER=SDL3 (a window handle is the SDL_Window the runtime made); Direct3DCreate9 returns a
+ * wrapper of DXVK's IDirect3D9. Special methods: QueryInterface/AddRef/Release, the display modes (user32's list),
  * CreateDevice/Reset/CreateAdditionalSwapChain/GetPresentParameters (D3DPRESENT_PARAMETERS holds a window handle, so
- * its 64-bit layout differs; the ultrawide patch follows the back buffer), GetCreationParameters, Present (the
- * DirectShow movie drawn over the back buffer first, then dxvk_present.c), Clear and SetNPatchMode (floats),
- * GetContainer, and every Lock/Unlock (dxvk_locks.c: the game gets a copy in guest memory).
+ * its 64-bit layout differs), GetCreationParameters, Present, Clear and SetNPatchMode (floats), GetContainer, and every
+ * Lock/Unlock (dxvk_locks.c: the game gets a copy in guest memory).
  * What it does not do: GetDC on surfaces (refused), software vertex processing beyond what DXVK does.
  */
-#define _GNU_SOURCE
 #include <SDL3/SDL.h>
 #include <dlfcn.h>
 #include <pthread.h>
@@ -25,12 +21,10 @@
 #include "dxvk_bridge.h"
 #include "usf/x87.h"
 
-extern volatile int32_t usf_draw_tid;                   /* android_perf.c: the thread that draws */
-int32_t usf_gettid(void);
 
 #define BAD 0x8876086Cu                                 /* D3DERR_INVALIDCALL */
-#define HWND_MAIN 0x00010010u
 extern SDL_Window *g_window;
+static uint32_t dev_hwnd;                              /* the game's window handle (hle_user32.c) */
 
 uint32_t dxb_gpu_epoch = 1;
 uint64_t dxb_copied_buf, dxb_copied_tex_in, dxb_copied_tex_out;   /* bytes copied by locks (statistics) */
@@ -38,6 +32,7 @@ uint32_t dxb_stream_buf[16], dxb_stream_off[16], dxb_stream_stride[16], dxb_stre
 
 
 /* ---- loading ---- */
+DevState g_dev;
 static int state;                                       /* 0 not tried, 1 loaded, -1 not available */
 static void *(*nat_create9)(uint32_t);
 int dxb_enabled(void) {
@@ -50,13 +45,13 @@ int dxb_enabled(void) {
 #ifdef __ANDROID__
     else snprintf(path, sizeof path, "libdxvk_d3d9.so");   /* in the app's library folder, next to libmain.so */
 #else
-    else {                                               /* private/build/usfiv -> private/dxvk/libdxvk_d3d9.so */
+    else {
         char exe[1024];
         ssize_t k = readlink("/proc/self/exe", exe, sizeof exe - 1);
         exe[k > 0 ? k : 0] = 0;
         char *slash = strrchr(exe, '/');
         if (slash) *slash = 0;
-        snprintf(path, sizeof path, "%s/../dxvk/libdxvk_d3d9.so", exe);
+        snprintf(path, sizeof path, "%s/libdxvk_d3d9.so", exe);
     }
 #endif
     setenv("DXVK_WSI_DRIVER", "SDL3", 0);
@@ -79,24 +74,8 @@ int dxb_enabled(void) {
          * without them the state cache had the driver compile every pipeline again at each start (UMVC3 on a Galaxy
          * A32: 75% of the CPU in the first fights) */
         static char vkp[1100];
-        snprintf(vkp, sizeof vkp, "%s/usfiv.vkpipelines", g_data_dir);
+        snprintf(vkp, sizeof vkp, "%s/fpww.vkpipelines", g_data_dir);
         setenv("DXVK_VK_PIPELINE_CACHE", vkp, 0);
-    }
-    /* the display hardware enlarges the picture (tools/android/dxvk_mobile_adreno_perf.patch): the window's buffers at
-     * the game's back buffer size (the Resolution scale, hle_user32.c usf_screen_mode), not the screen's, so DXVK's
-     * present is no second full-screen pass on the GPU. The touch pad is an Android view of its own, unaffected.
-     * Galaxy Tab S6 Lite (Rayman, 720 lines): 49.7 -> 56 fps. USF_NO_HWC=1: the swap chain at the screen's size. */
-    if (!getenv("DXVK_HWC_SIZE") && !getenv("USF_NO_HWC")) {
-        int usf_screen_mode(int i, uint32_t *w, uint32_t *h);
-        uint32_t gw = 0, gh = 0;
-        const SDL_DisplayMode *m = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
-        int sh = m ? (m->w > m->h ? m->h : m->w) : 0;
-        if (usf_screen_mode(0, &gw, &gh) && gh && (int)gh < sh) {
-            char g[32];
-            snprintf(g, sizeof g, "%ux%u", gw, gh);
-            setenv("DXVK_HWC_SIZE", g, 1);
-            fprintf(stderr, "usf: the display enlarges the picture: swap chain at %s\n", g);
-        }
     }
 #endif
     /* the game asks for immediate presentation and runs as fast as it can (uneven 40-90 fps on a fast GPU). Vsync is
@@ -159,7 +138,7 @@ int dxb_enabled(void) {
     { void gpu_driver_prepare(void); gpu_driver_prepare(); }   /* the player's driver / BCeNabler (gpu_driver.c) */
 #endif
     void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (!h) { fprintf(stderr, "usf: DXVK not loaded (%s): own renderer\n", dlerror()); return 0; }
+    if (!h) { fprintf(stderr, "usf: no Direct3D 9: %s\n", dlerror()); return 0; }
     nat_create9 = (void *(*)(uint32_t))dlsym(h, "Direct3DCreate9");
     if (!nat_create9) return 0;
     fprintf(stderr, "usf: Direct3D 9 through DXVK native (%s)\n", path);
@@ -288,6 +267,8 @@ static const char *const *sigs(int type, int *n) {
 }
 
 /* ---- the call ---- */
+uint32_t usf_mode_count(void);                          /* hle_user32.c */
+int usf_mode_get(uint32_t i, uint32_t *w, uint32_t *h);
 static uint32_t special(CPU *c, uint32_t a, Wrap *w, int slot);
 static uint32_t dispatch(CPU *c, uint32_t a, int slot) {
     Wrap *w = dxb_of(ARG(0));
@@ -295,13 +276,13 @@ static uint32_t dispatch(CPU *c, uint32_t a, int slot) {
     int n;
     const char *s = sigs(w->type, &n)[slot];
     if (s[0] == '*') return special(c, a, w, slot);
-    if (w->type == DXB_D3D9 && (slot == 6 || slot == 7)) {   /* the display modes: the runtime's list */
-        int d3d_mode_count(void);
-        int d3d_mode_get(int i, uint32_t *w, uint32_t *h);
-        if (slot == 6) return (uint32_t)d3d_mode_count();
-        uint32_t mw, mh;
-        if (!d3d_mode_get((int)ARG(3), &mw, &mh)) return BAD;
-        W32(ARG(4), mw); W32(ARG(4) + 4, mh); W32(ARG(4) + 8, 60); W32(ARG(4) + 12, 22);   /* X8R8G8B8 */
+    if (w->type == DXB_D3D9 && (slot == 6 || slot == 7 || slot == 8)) {   /* the display modes: user32's list */
+        uint32_t f = slot == 8 ? 22 : ARG(2), mw, mh;
+        if (f != 22 && f != 21) return slot == 6 ? 0 : BAD;       /* X8R8G8B8, A8R8G8B8 */
+        if (slot == 6) return usf_mode_count();
+        if (!usf_mode_get(slot == 8 ? 0xFFFFFFFFu : ARG(3), &mw, &mh)) return BAD;
+        uint32_t o = slot == 8 ? ARG(2) : ARG(4);
+        W32(o, mw); W32(o + 4, mh); W32(o + 8, 60); W32(o + 12, 22);
         return 0;
     }
     uint64_t x[11] = {0};
@@ -327,17 +308,7 @@ static uint32_t dispatch(CPU *c, uint32_t a, int slot) {
             break;
         }
     }
-    uint32_t *vs_code = NULL, vs_hash = 0;              /* CreateVertexShader: the rewritten bytecode (ultrawide) */
-    int vs_reg = 0;
-    if (w->type == DXB_DEVICE && slot == 91 && ARG(1)) {
-        uint32_t nn = 0, no = 0;
-        vs_code = dxb_aspect_patch((const uint32_t *)HOST(ARG(1)), &nn, &no, &vs_reg);
-        vs_hash = dxb_aspect_hash((const uint32_t *)HOST(ARG(1)), no);
-        if (vs_code) x[0] = (uint64_t)(uintptr_t)vs_code;
-    }
     int draw = w->type == DXB_DEVICE && slot >= 81 && slot <= 84;
-    if (w->type == DXB_DEVICE) dxb_aspect_track(slot, c, a);
-    if (draw) dxb_aspect_before_draw(w->nat, slot, c, a);
     if (w->type == DXB_DEVICE) switch (slot) {
     case 100: if (ARG(1) < 16) { dxb_stream_buf[ARG(1)] = ARG(2); dxb_stream_off[ARG(1)] = ARG(3); dxb_stream_stride[ARG(1)] = ARG(4); } break;
     case 102: if (ARG(1) < 16) dxb_stream_freq[ARG(1)] = ARG(2); break;
@@ -353,23 +324,20 @@ static uint32_t dispatch(CPU *c, uint32_t a, int slot) {
             fprintf(stderr, "dxb rt texture %ux%u levels %u usage %x fmt %u pool %u\n", ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6));
         if (slot == 25 && (ARG(3) & 3u))
             fprintf(stderr, "dxb rt cube %u levels %u usage %x fmt %u\n", ARG(1), ARG(2), ARG(3), ARG(4));
-        if (slot == 18 || slot == 38) fprintf(stderr, "dxb %s (frame %u)\n", slot == 18 ? "GetBackBuffer" : "GetRenderTarget", g_dev.frames);
+        if (slot == 18 || slot == 38) fprintf(stderr, "dxb %s (frame %u)\n", slot == 18 ? "GetBackBuffer" : "GetRenderTarget", g_frames);
         if (slot == 37) {
             Wrap *sw = dxb_of(ARG(2));
             uint32_t d8[8] = {0};
             if (sw && sw->nat) dxb_method(sw->nat, 12)(sw->nat, (uint64_t)(uintptr_t)d8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
             static uint32_t last_w, last_h;
-            if (d8[6] != last_w || d8[7] != last_h) { fprintf(stderr, "dxb SetRenderTarget(%u) %ux%u (frame %u)\n", ARG(1), d8[6], d8[7], g_dev.frames); last_w = d8[6]; last_h = d8[7]; }
+            if (d8[6] != last_w || d8[7] != last_h) { fprintf(stderr, "dxb SetRenderTarget(%u) %ux%u (frame %u)\n", ARG(1), d8[6], d8[7], g_frames); last_w = d8[6]; last_h = d8[7]; }
         }
         if (slot == 28 || slot == 29)
             fprintf(stderr, "dxb %s %ux%u fmt %u ms %u q %u\n", slot == 28 ? "rt surface" : "depth surface", ARG(1), ARG(2), ARG(3), ARG(4), ARG(5));
     }
     uint32_t bcf = w->type == DXB_DEVICE ? dxe_create(slot, x) : 0;   /* DXT made as RGBA8 (dxvk_bcemu.c) */
     if (w->type == DXB_D3D9 && slot == 10 && dxe_on() && dxe_block(ARG(6)) && !(ARG(4) & 3u)) return 0;   /* DXT: yes */
-    if (w->type == DXB_DEVICE && slot >= 81 && slot <= 84) {
-        g_dev.draws++;
-        if (!usf_draw_tid) usf_draw_tid = usf_gettid();   /* the thread that draws (android_perf.c) */
-    }
+    if (draw) g_dev.draws++;
     if (w->type == DXB_DEVICE && slot >= 30 && slot <= 35) dxb_gpu_epoch++;   /* the GPU may write a texture level */
     if (w->type == DXB_D3D9 && slot == 5 && idlog) {   /* (analysis) the adapter's GUID */
         uint32_t r5 = (uint32_t)dxb_method(w->nat, 5)(w->nat, x[0], x[1], x[2], 0, 0, 0, 0, 0, 0, 0, 0);
@@ -381,8 +349,6 @@ static uint32_t dispatch(CPU *c, uint32_t a, int slot) {
     }
     uint32_t r = (uint32_t)dxb_method(w->nat, slot)(w->nat, x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8],
                                                     x[9], x[10]);
-    if (draw) dxb_aspect_after_draw(w->nat);
-    if (w->type == DXB_STATEBLOCK && slot == 5) dxb_aspect_dirty();   /* Apply: c255 may be the state block's */
     if (w->type == DXB_DEVICE && (int32_t)r < 0 && getenv("USF_DXB_FAILLOG")) {   /* (analysis) failed calls */
         static int nfail;
         if (nfail++ < 40) {
@@ -403,12 +369,6 @@ static uint32_t dispatch(CPU *c, uint32_t a, int slot) {
             if (sw) sw->bcfmt = w->bcfmt;
         }
     }
-    if (w->type == DXB_DEVICE && slot == 91) {
-        Wrap *v = ARG(2) ? dxb_of(R32(ARG(2))) : NULL;
-        if (v) { v->patched = vs_code != NULL; v->vs_hash = vs_hash; v->aspect_reg = vs_reg; }
-        free(vs_code);
-    }
-    if (w->type == DXB_DEVICE && slot == 86 && ARG(2)) dxb_aspect_decl(dxb_of(R32(ARG(2))), ARG(1));
     return r;
 }
 
@@ -420,7 +380,7 @@ static int slowcalls = -1;
 static double sc_ms[DXB_NTYPES][128];
 static uint32_t sc_n[DXB_NTYPES][128], sc_t0;
 static void slowcalls_report(void) {
-    uint32_t now = usf_ms(), f0 = g_dev.frames;
+    uint32_t now = usf_ms(), f0 = g_frames;
     static uint32_t last_f;
     if (now - sc_t0 < 2000) return;
     uint32_t nf = f0 - last_f ? f0 - last_f : 1;
@@ -482,7 +442,7 @@ static void pp_in(uint32_t g, uint8_t *n) {
 }
 static void pp_out(const uint8_t *n, uint32_t g) {
     memcpy(HOST(g), n, 28);
-    W32(g + 28, HWND_MAIN);
+    W32(g + 28, dev_hwnd);
     memcpy(HOST(g + 32), n + 40, 24);
 }
 
@@ -509,6 +469,7 @@ __attribute__((noinline)) static uint32_t special(CPU *c, uint32_t a, Wrap *w, i
         if (slot == 15) return 0x00010002u;              /* GetAdapterMonitor: an HMONITOR the game only passes on */
         if (slot == 16) {                                 /* CreateDevice */
             uint8_t pp[64];
+            dev_hwnd = R32(ARG(5) + 28) ? R32(ARG(5) + 28) : ARG(3);
             pp_in(ARG(5), pp);
             void *dev = NULL;
             uint32_t r = (uint32_t)CALL(n, 16, ARG(1), ARG(2), (uint64_t)(uintptr_t)g_window, ARG(4),
@@ -516,9 +477,6 @@ __attribute__((noinline)) static uint32_t special(CPU *c, uint32_t a, Wrap *w, i
             pp_out(pp, ARG(5));
             if (!(ARG(4) & 2u)) c->fpu_cw = (uint16_t)(c->fpu_cw & ~0x0300u);   /* no FPU_PRESERVE: 24-bit x87 */
             dxb_dev_guest = dev ? dxb_wrap(dev, DXB_DEVICE) : 0;
-            void d3d_apply_aspect(uint32_t w, uint32_t h);
-            if ((int32_t)r >= 0) d3d_apply_aspect(R32(ARG(5)), R32(ARG(5) + 4));   /* ultrawide: the back buffer's shape */
-            if ((int32_t)r >= 0) dxb_aspect_device(R32(ARG(5)), R32(ARG(5) + 4));
             W32(ARG(6), dxb_dev_guest);
             fprintf(stderr, "usf: DXVK device %ux%u -> %08x\n", R32(ARG(5)), R32(ARG(5) + 4), r);
             return r;
@@ -529,7 +487,7 @@ __attribute__((noinline)) static uint32_t special(CPU *c, uint32_t a, Wrap *w, i
         case 9: {                                         /* GetCreationParameters: HWND inside */
             struct { uint32_t adapter, type; void *wnd; uint32_t flags; } cp;
             uint32_t r = (uint32_t)CALL(n, 9, (uint64_t)(uintptr_t)&cp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-            W32(ARG(1), cp.adapter); W32(ARG(1) + 4, cp.type); W32(ARG(1) + 8, HWND_MAIN); W32(ARG(1) + 12, cp.flags);
+            W32(ARG(1), cp.adapter); W32(ARG(1) + 4, cp.type); W32(ARG(1) + 8, dev_hwnd); W32(ARG(1) + 12, cp.flags);
             return r;
         }
         case 13: case 16: {                               /* CreateAdditionalSwapChain(pp, ppSwap) / Reset(pp) */
@@ -539,14 +497,9 @@ __attribute__((noinline)) static uint32_t special(CPU *c, uint32_t a, Wrap *w, i
             uint32_t r = (uint32_t)CALL(n, slot, (uint64_t)(uintptr_t)pp, slot == 13 ? (uint64_t)(uintptr_t)&sc : 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
             pp_out(pp, ARG(1));
             if (slot == 13) W32(ARG(2), sc ? dxb_wrap(sc, DXB_SWAPCHAIN) : 0);
-            void d3d_apply_aspect(uint32_t w, uint32_t h);
-            if (slot == 16 && (int32_t)r >= 0) d3d_apply_aspect(R32(ARG(1)), R32(ARG(1) + 4));
-            if (slot == 16 && (int32_t)r >= 0) dxb_aspect_device(R32(ARG(1)), R32(ARG(1) + 4));
             return r;
         }
         case 17: {                                        /* Present(src, dst, window, dirty) */
-            dxb_movie_draw(n, NULL);                      /* a DirectShow movie over the back buffer (dxvk_present.c) */
-            dxb_toast_draw(n, NULL);                      /* an achievement unlocked (ach_toast.c) */
             uint32_t r = (uint32_t)CALL(n, 17, ARG(1) ? (uint64_t)(uintptr_t)HOST(ARG(1)) : 0,
                                         ARG(2) ? (uint64_t)(uintptr_t)HOST(ARG(2)) : 0, ARG(3) ? (uint64_t)(uintptr_t)g_window : 0,
                                         ARG(4) ? (uint64_t)(uintptr_t)HOST(ARG(4)) : 0, 0, 0, 0, 0, 0, 0, 0);
@@ -624,8 +577,6 @@ __attribute__((noinline)) static uint32_t special(CPU *c, uint32_t a, Wrap *w, i
         break;
     case DXB_SWAPCHAIN:
         if (slot == 3) {
-            dxb_movie_draw(dxb_nat(dxb_dev_guest), n);
-            dxb_toast_draw(dxb_nat(dxb_dev_guest), n);
             uint32_t r = (uint32_t)CALL(n, 3, ARG(1) ? (uint64_t)(uintptr_t)HOST(ARG(1)) : 0,
                                         ARG(2) ? (uint64_t)(uintptr_t)HOST(ARG(2)) : 0, ARG(3) ? (uint64_t)(uintptr_t)g_window : 0,
                                         ARG(4) ? (uint64_t)(uintptr_t)HOST(ARG(4)) : 0, ARG(5), 0, 0, 0, 0, 0, 0);
@@ -649,8 +600,24 @@ uint32_t dxb_create9(uint32_t sdk);
 uint32_t dxb_create9(uint32_t sdk) {
     void *d = nat_create9 ? nat_create9(sdk) : NULL;
     if (d) dxe_probe(d);                                 /* DXT on this GPU? (dxvk_bcemu.c) */
-#ifdef __ANDROID__
-    { void gpu_boost_start(void); if (d) gpu_boost_start(); }   /* the Adreno's slow state (gpu_boost.c) */
-#endif
     return d ? dxb_wrap(d, DXB_D3D9) : 0;
+}
+
+uint32_t x_Direct3DCreate9(CPU *c, uint32_t a) {
+    (void)c;
+    if (!dxb_enabled()) return 0;
+    uint32_t r = dxb_create9(ARG(0));
+    usf_log("Direct3DCreate9(%u) -> %08x\n", ARG(0), r);
+    return r;
+}
+
+uint32_t d3d_format_bpp(uint32_t f) {
+    switch (f) {
+    case 116: return 128;                                /* A32B32G32R32F */
+    case 36: case 110: case 113: case 115: return 64;    /* 16-bit x 4, G32R32F */
+    case 23: case 24: case 25: case 26: case 30: case 40: case 51: case 52: case 60: case 70: case 73: case 80: case 81: case 82: case 101: case 111: return 16;
+    case 27: case 28: case 41: case 50: case 52 + 1: return 8;   /* R3G3B2, A8, P8, L8 */
+    case 20: return 24;
+    default: return 32;
+    }
 }

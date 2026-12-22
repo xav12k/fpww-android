@@ -4,7 +4,6 @@
  * vertices and indices it reads. From the Sonic & All-Stars Racing Transformed PC port (dxvk_bridge.c there).
  * What it does not do: keep DXVK's memory and the guest copy in step outside Lock / Unlock and the draws.
  */
-#define _GNU_SOURCE
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -206,8 +205,8 @@ static uint32_t ring_discard(Wrap *w, const uint32_t *desc, uint32_t flags) {
         w->ring_i = 0;
     }
     int nx = (w->ring_i + 1) & 3;
-    if (g_dev.frames - w->ring_last[nx] < 5 && w->ring_last[nx]) return flags;
-    w->ring_last[w->ring_i] = g_dev.frames ? g_dev.frames : 1;
+    if (g_frames - w->ring_last[nx] < 5 && w->ring_last[nx]) return flags;
+    w->ring_last[w->ring_i] = g_frames ? g_frames : 1;
     w->ring_i = nx;
     w->nat = w->ring[nx];
     for (int k = 0; k < 16; k++)

@@ -78,6 +78,15 @@ void usf_unknown(CPU *c, uint32_t at, const char *why) __attribute__((noreturn))
 /* Interprets guest code at `target` as a call (return address already on the guest stack): code the lifter never saw,
  * such as what Mono's JIT compiler writes while the game runs. */
 void usf_interp(CPU *c, uint32_t target);
+/* Lifted code leaving its own function body for an address in the middle of code (an instruction the lifter could not
+ * translate, a jump it could not follow): the rest of the function runs interpreted and returns for it. esp0 is esp at
+ * the function's entry, where its return address is. */
+void usf_jump(CPU *c, uint32_t target, uint32_t esp0);
+/* Runs a lifted function that has exception handlers: if one is taken, the function goes on in the interpreter. */
+void usf_guarded(CPU *c, void (*body)(CPU *));
+/* fild / fistp of 64-bit integers, exact beyond 53 bits when the value is only copied */
+void usf_fild64(CPU *c, uint32_t addr);
+void usf_fistp64(CPU *c, uint32_t addr);
 uint64_t usf_rdtsc(void);
 /* cpuid: the runtime answers with a fixed, conservative x86 feature set (SSE2, no later extensions). */
 void usf_cpuid(CPU *c, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx);

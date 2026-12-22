@@ -308,14 +308,14 @@ def emit(ins, o):
     if m == "pushfd":
         return ["esp -= 4u; W32(esp, fl_eflags(fk, fr, fa, fb) | (c->df << 10));"]
     if m == "popfd":
-        return ["fr = R32(esp) & 0x8D5u; fk = FK(FK_RAW, 4); c->df = (R32(esp) >> 10) & 1u; esp += 4u;"]
+        return ["fr = R32(esp) & 0x2408D5u; fk = FK(FK_RAW, 4); c->df = (R32(esp) >> 10) & 1u; esp += 4u;"]
     if m in ("nop", "fnop", "pause", "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "lfence", "mfence",
              "sfence", "emms"):
         return []
     if m in ("int3", "ud2", "hlt"):
         return ["usf_unknown(c, %s, \"%s\");" % (hexu(ins.address), m)]
     if m == "rdtsc":
-        return ["{ uint64_t t = __builtin_readcyclecounter(); eax = (uint32_t)t; edx = (uint32_t)(t >> 32); }"]
+        return ["{ uint64_t t = usf_rdtsc(); eax = (uint32_t)t; edx = (uint32_t)(t >> 32); }"]
     if m == "cpuid":
         return ["usf_cpuid(c, &eax, &ebx, &ecx, &edx);"]
     return None

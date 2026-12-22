@@ -89,6 +89,8 @@ def emit(ins, o):
     if m in ("fld", "fild"):
         if ops[0].type == 1:
             return ["FPUSH(ST(%d));" % _stidx(o, ops[0])]
+        if m == "fild" and ops[0].size == 8:
+            return ["usf_fild64(c, %s);" % o.addr(ops[0])]
         return ["FPUSH(%s);" % _memval(o, ops[0], m == "fild")]
     if m in ("fst", "fstp", "fist", "fistp", "fisttp"):
         pop = ["FPOP();"] if m.endswith("p") else []
@@ -97,6 +99,8 @@ def emit(ins, o):
         if m == "fisttp":
             st = {2: "W16", 4: "W32", 8: "W64"}[ops[0].size]
             return ["%s(%s, (uint64_t)(int64_t)trunc(ST(0)));" % (st, o.addr(ops[0]))] + pop
+        if m == "fistp" and ops[0].size == 8:
+            return ["usf_fistp64(c, %s);" % o.addr(ops[0])]
         return [_store(o, ops[0], m.startswith("fi"))] + pop
     if m in MEM_OPS and ops and ops[0].type == 3:
         v = _memval(o, ops[0], m.startswith("fi"))

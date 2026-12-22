@@ -1,8 +1,20 @@
-# Fire Pro Wrestling World (Android): the app sent to the background in the middle of a Present: the window is gone, the
-# swap chain cannot be made again, and the loop asked it for an image (std::out_of_range: the game ended).
+# Fire Pro Wrestling World (Android): the app left or closed while the game presents: the window is gone, there is no swap
+# chain, and DXVK went on with its empty lists of images and semaphores (std::out_of_range: the game ended). Presents are
+# skipped until there is a window again. Checked on the PC with DXVK_TEST_NOWINDOW (gfx/wsi_sdl3.cpp).
 --- a/src/d3d9/d3d9_swapchain.cpp	2026-12-22 12:01:38.081363612 +0530
-+++ b/src/d3d9/d3d9_swapchain.cpp	2026-12-22 14:15:45.926878022 +0530
-@@ -891,7 +891,12 @@
++++ b/src/d3d9/d3d9_swapchain.cpp	2026-12-22 15:19:31.526045145 +0530
+@@ -881,6 +881,10 @@
+     for (uint32_t i = 0; i < SyncInterval || i < 1; i++) {
+       SynchronizePresent();
+ 
++      // Port (FPWW, Android): the last present failed because the window is gone (the app was left or closed)
++      if (!m_presenter->hasSwapChain())
++        return;
++
+       // Presentation semaphores and WSI swap chain image
+       vk::PresenterInfo info = m_presenter->info();
+       vk::PresenterSync sync;
+@@ -891,7 +895,12 @@
  
        while (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR) {
          RecreateSwapChain(m_vsync);
@@ -16,3 +28,43 @@
          info = m_presenter->info();
          status = m_presenter->acquireNextImage(sync, imageIndex);
        }
+@@ -1031,9 +1040,17 @@
+     presenterDesc.numPresentModes = PickPresentModes(Vsync, presenterDesc.presentModes);
+     presenterDesc.fullScreenExclusive = PickFullscreenMode();
+ 
+-    if (m_presenter->recreateSwapChain(presenterDesc) != VK_SUCCESS)
++    VkResult made = m_presenter->recreateSwapChain(presenterDesc);
++    if (made != VK_SUCCESS) {
++      // Port (FPWW, Android): the window went away while the swap chain was made: none for now, Present tries again
++      Logger::warn(str::format("D3D9SwapChainEx: no swap chain for now (", made, ")"));
++      if (!m_presenter->hasSwapChain()) {
++        m_imageViews.clear();
++        return;
++      }
+       throw DxvkError("D3D9SwapChainEx: Failed to recreate swap chain");
+-    
++    }
++
+     CreateRenderTargetViews();
+   }
+ 
+--- a/src/vulkan/vulkan_presenter.cpp	2026-12-22 12:01:38.052208054 +0530
++++ b/src/vulkan/vulkan_presenter.cpp	2026-12-22 15:21:25.691084192 +0530
+@@ -109,6 +109,8 @@
+   VkResult Presenter::recreateSwapChain(const PresenterDesc& desc) {
+     if (m_swapchain)
+       destroySwapchain();
++    // Port (FPWW, Android): no images until there is a swap chain again (every early return below)
++    m_info.imageCount = 0;
+ 
+     // Port: a new native window (the app came back): a new surface; no window (in the background): no swap
+     // chain until there is one again (presents are skipped meanwhile)
+@@ -499,6 +501,8 @@
+     
+     if (!supportStatus) {
+       m_vki->vkDestroySurfaceKHR(m_vki->instance(), m_surface, nullptr);
++      m_surface = VK_NULL_HANDLE;
++      m_surfaceWindow = nullptr;
+       return VK_ERROR_OUT_OF_HOST_MEMORY; // just abuse this
+     }
+ 

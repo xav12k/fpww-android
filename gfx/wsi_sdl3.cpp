@@ -2,6 +2,7 @@
 // What it does: a window handle is the SDL_Window the runtime made (runtime/src/hle_user32.c); surfaces come from
 // SDL_Vulkan_CreateSurface, the window's size in pixels is the swap chain's size, and one monitor is reported.
 // What it does not do: change display modes or enter fullscreen: the app owns the window.
+#include <unistd.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
@@ -82,7 +83,16 @@ namespace dxvk::wsi {
     return hWindow ? SDL_GetPointerProperty(SDL_GetWindowProperties(sdl(hWindow)), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr) : nullptr;
   }
 #else
-  void* nativeWindowOf(HWND) { return nullptr; }
+  // (tests: DXVK_TEST_NOWINDOW=<file>: while the file exists there is no window, afterwards it is another one)
+  void* nativeWindowOf(HWND) {
+    static const char* f = std::getenv("DXVK_TEST_NOWINDOW");
+    static uintptr_t n = 1;
+    static bool gone = false;
+    if (!f) return nullptr;
+    if (access(f, F_OK) == 0) { gone = true; return nullptr; }
+    if (gone) { gone = false; n++; }
+    return reinterpret_cast<void*>(n);
+  }
 #endif
 
   VkResult createSurface(HWND hWindow, const Rc<vk::InstanceFn>& vki, VkSurfaceKHR* pSurface) {

@@ -41,8 +41,6 @@ void usf_perf_frame(void) {}
 typedef void *(*GetManager)(void);
 typedef void *(*CreateSession)(void *manager, const int32_t *tids, size_t n, int64_t target_ns);
 typedef int (*ReportDuration)(void *session, int64_t ns);
-typedef int (*SetThreads)(void *session, const int32_t *tids, size_t n);
-typedef void (*CloseSession)(void *session);
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int32_t tids[64];
@@ -53,8 +51,6 @@ static void *session;
 static GetManager get_manager;
 static CreateSession create_session;
 static ReportDuration report;
-static SetThreads set_threads;
-static CloseSession close_session;
 static const int64_t TARGET_NS = 16666667;
 
 static long max_freq(int cpu) {
@@ -81,8 +77,6 @@ static void init(void) {
         get_manager = (GetManager)dlsym(lib, "APerformanceHint_getManager");
         create_session = (CreateSession)dlsym(lib, "APerformanceHint_createSession");
         report = (ReportDuration)dlsym(lib, "APerformanceHint_reportActualWorkDuration");
-        set_threads = (SetThreads)dlsym(lib, "APerformanceHint_setThreads");
-        close_session = (CloseSession)dlsym(lib, "APerformanceHint_closeSession");
     }
     fprintf(stderr, "usf: perf: %d cores, %d fast (%s), ADPF %s\n", n, nfast, nfast >= 4 ? "every game thread on them" : "the main thread on them",
             get_manager && create_session && report ? "available" : "not available");
@@ -162,15 +156,14 @@ void usf_perf_frame(void) {
     int64_t t = now_ns(), d = last ? t - last : 0;
     last = t;
     pthread_mutex_lock(&lock);
-    if (ntids != session_tids) {                                /* threads were added since the session was made */
-        if (session && set_threads && set_threads(session, tids, (size_t)ntids) == 0) session_tids = ntids;
-        else {
-            if (session && close_session) close_session(session);
-            void *m = get_manager ? get_manager() : NULL;
-            session = m ? create_session(m, tids, (size_t)ntids, TARGET_NS) : NULL;
-            session_tids = ntids;
-            fprintf(stderr, "usf: perf: hint session for %d threads %s\n", ntids, session ? "made" : "refused");
-        }
+    if (!session_tids && ntids) {                               /* the main thread and the one that draws: a frame's work.
+                                                                 * (With all 39 of the game's threads it was refused.) */
+        int32_t two[2] = {tids[0], gettid()};
+        size_t n = two[1] == two[0] ? 1 : 2;
+        void *m = get_manager ? get_manager() : NULL;
+        session = m ? create_session(m, two, n, TARGET_NS) : NULL;
+        session_tids = 1;
+        fprintf(stderr, "usf: perf: hint session for %d threads %s\n", (int)n, session ? "made" : "refused");
     }
     void *s = session;
     pthread_mutex_unlock(&lock);

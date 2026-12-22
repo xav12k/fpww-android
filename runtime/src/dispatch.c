@@ -144,6 +144,11 @@ void usf_icall(CPU *c, uint32_t target) {
 
 /* Calls game code at `addr` with `n` dword arguments, as the game would (pushes the arguments right to left and a
  * return address). conv says who pops the arguments. Returns eax. */
+/* a thread's first call: with an interpreter frame below it, so that an exception that leaves everything has a frame to
+ * go on in (usf_goto_guest) */
+static __thread uint32_t first_target;
+static void first_body(CPU *c) { usf_icall(c, first_target); }
+
 uint32_t guest_call(CPU *c, uint32_t addr, int conv, int n, ...) {
     uint32_t args[16];
     va_list ap;
@@ -158,7 +163,8 @@ uint32_t guest_call(CPU *c, uint32_t addr, int conv, int n, ...) {
     __atomic_store_n(&c->in_hle, 0, __ATOMIC_SEQ_CST);
     Thread *th = c->thread;
     if (__builtin_expect(th && th->stop_req, 0)) thread_park(th);
-    usf_icall(c, addr);
+    if (__builtin_expect(!c->interp, 0)) { first_target = addr; usf_guarded(c, first_body); }
+    else usf_icall(c, addr);
     __atomic_store_n(&c->in_hle, hle0, __ATOMIC_SEQ_CST);
     if (conv == CONV_CDECL) c->esp += 4u * (uint32_t)n;
     if (c->esp != esp0)

@@ -352,8 +352,12 @@ uint32_t k32_GetModuleFileNameW(CPU *c, uint32_t a) {
 uint32_t x_EnumProcessModules(CPU *c, uint32_t a) {
     (void)c;
     uint32_t room = ARG(2) / 4;
-    for (uint32_t i = 0; i < room && i < (uint32_t)nmods; i++) W32(ARG(1) + 4 * i, mods[i].base);
-    if (ARG(3)) W32(ARG(3), 4u * (uint32_t)nmods);
+    /* the game's own modules, then Windows' DLLs: Mono looks through all of them for "__Internal" functions (the input
+     * library finds XInput that way, loaded by the engine before it) */
+    sys_module("xinput1_3.dll", 1);
+    uint32_t n = (uint32_t)(nmods + nsys);
+    for (uint32_t i = 0; i < room && i < n; i++) W32(ARG(1) + 4 * i, i < (uint32_t)nmods ? mods[i].base : SYS_BASE + 0x1000u * (i - (uint32_t)nmods));
+    if (ARG(3)) W32(ARG(3), 4u * n);
     return 1;
 }
 uint32_t x_GetModuleInformation(CPU *c, uint32_t a) {

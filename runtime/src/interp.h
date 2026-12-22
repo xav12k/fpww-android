@@ -21,7 +21,7 @@ typedef struct IFrame {
     jmp_buf jb;
 } IFrame;
 
-enum { IJ_RESUME = 1, IJ_FAULT = 2 };
+enum { IJ_RESUME = 1, IJ_FAULT = 2, IJ_RETURN = 3 };
 
 void usf_goto_guest(CPU *c, uint32_t eip) __attribute__((noreturn));  /* go on at eip with c->esp, unwinding */
 int usf_is_native(uint32_t target);     /* a Windows function (thunk) or a lifted function */

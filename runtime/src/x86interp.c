@@ -153,7 +153,16 @@ static __thread CPU *g_cpu;                     /* the guest CPU this host threa
 
 void usf_goto_guest(CPU *c, uint32_t eip) {
     IFrame *g = c->interp;
-    while (g && g->entry_esp < c->esp) g = g->prev;
+    while (g && g->entry_esp < c->esp) {
+        /* Mono "returns" to its caller this way when an exception leaves a method: to the return address this frame was
+         * called with, its arguments popped. The frame ends and its caller, lifted code, goes on normally. */
+        if (eip == g->ret && c->esp - g->entry_esp <= 64u) {
+            c->interp = g;
+            c->in_hle = 0;
+            _longjmp(g->jb, IJ_RETURN);
+        }
+        g = g->prev;
+    }
     if (!g) usf_unknown(c, eip, "jump to a stack frame no interpreter call owns");
     c->interp = g;
     c->in_hle = 0;
@@ -973,6 +982,7 @@ static void interp_frame(CPU *c, uint32_t target, uint32_t entry, void (*body)(C
         c->interp = f.prev;
         return;
     }
+    if (why == IJ_RETURN) { c->interp = f.prev; return; }
     f.native = 0;
     if (why == IJ_FAULT) {
         uint32_t info[2] = {f.fault_write, f.fault_addr};

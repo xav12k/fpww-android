@@ -6,7 +6,7 @@ L=$1; OBJ=$2; OUT=$3; mkdir -p "$OUT"
 TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 ls "$OBJ"/*.o > "$OUT/objects.txt" 2>/dev/null || echo "no converted code: the game runs interpreted"
 # only what Android looks up by name is visible: SDL's entry point and the functions Java calls
-echo '{ global: SDL_main; JNI_OnLoad; Java_*; local: *; };' > "$OUT/exports.txt"
+echo '{ global: SDL_main; Java_*; local: *; };' > "$OUT/exports.txt"
 "$TC/clang++" --target=aarch64-linux-android29 -shared -fuse-ld=lld -o "$OUT/libmain.so" @"$OUT/objects.txt" \
   -Wl,--whole-archive "$L/libruntime.a" -Wl,--no-whole-archive "$L/libadrenotools.a" "$L/liblinkernsbypass.a" \
   -L"$L" -lSDL3 -lvulkan -landroid -llog -lz -lm -ldl -static-libstdc++ \

@@ -1,40 +1,43 @@
 /* The process the game runs in: guest memory, the image, the PEB, threads with their TEBs, and the entry point.
  *
- * What it does: main() reserves the 4 GiB guest window, loads SSFIV.exe at its base, builds the PEB and the main
- * thread (TEB + stack), changes to the game folder and calls the lifted entry point. CreateThread starts a host
- * pthread with its own CPU, TEB and guest stack that calls the game's thread routine. Also the kernel32 functions
- * about the process itself: command line, modules, GetProcAddress, TLS, last error, exit.
- * What it does not do: files, sync objects, memory APIs (hle_k32_*.c) or exceptions (not handled yet).
+ * What it does: main() reserves the 4 GiB guest window, loads FireProWrestlingW.exe at its base, builds the PEB and the
+ * main thread (TEB + stack), and calls the entry point. CreateThread starts a host pthread with its own CPU, TEB and
+ * guest stack. SuspendThread really stops a thread (Mono's garbage collector stops the world with it and reads the
+ * registers with GetThreadContext): a thread inside a Windows call keeps its registers exact and stops when the call
+ * ends; one running guest code is stopped by a signal. Also TLS, last error and exit.
+ * What it does not do: files, sync objects, memory APIs (hle_k32_*.c), modules (modules.c), exceptions (seh.c).
  */
 #include <errno.h>
-#include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdlib.h>
-#include <sys/stat.h>
 #include <string.h>
 #include <strings.h>
-#include <time.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "hle.h"
-#include "ach.h"
+#include "interp.h"
+#include "thread.h"
 
 uint8_t *usf_mem;
 char g_game_dir[1024];
-char g_data_dir[1024];                                        /* USF_DATA, or ~/.local/share/usfiv-pc */
+char g_data_dir[1024];                                        /* USF_DATA, or ~/.local/share/fpww */
 int g_headless;                                               /* USF_HEADLESS=1: no window shown, no sound */
 static uint32_t g_peb, g_cmdline_a, g_cmdline_w;
 static pthread_mutex_t tls_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint8_t tls_used[64];
+#define NTLS 1088u                                            /* 64 slots in the TEB + 1024 expansion slots */
+static uint8_t tls_used[NTLS];
 static uint32_t next_tid = 0x100;
+Thread *g_threads;
+static __thread Thread *self_thread;
 
 extern uint32_t g_image_base, g_entry;
-int load_image(const char *path);
-int load_module(const char *path, const char *name, uint32_t *entry);
-uint32_t module_base(const char *name);
-uint32_t guest_call(CPU *c, uint32_t addr, int conv, int n, ...);
+int load_image(CPU *c, const char *host, const char *win);
 void callsites_init(void);
+void usf_interp_thread(CPU *c);
 
 void usf_log(const char *fmt, ...) {
     if (!usf_log_on) return;
@@ -54,21 +57,22 @@ void hle_fatal(const char *fmt, ...) {
     _exit(71);
 }
 
-/* TEB fields (x86): 0x00 SEH list, 0x04 stack base, 0x08 stack limit, 0x18 self, 0x20 pid, 0x24 tid,
- * 0x2C TLS array pointer, 0x30 PEB, 0x34 last error, 0xE10 TLS slots[64] */
+/* TEB fields (x86): 0x00 SEH list, 0x04 stack base, 0x08 stack limit, 0x18 self, 0x20 pid, 0x24 tid, 0x2C static TLS,
+ * 0x30 PEB, 0x34 last error, 0xE10 TLS slots[64], 0xF94 TLS expansion slots */
 uint32_t teb_of(CPU *c) { return c->fs_base; }
 void set_last_error(CPU *c, uint32_t e) { W32(c->fs_base + 0x34u, e); }
 
-static uint32_t new_teb(uint32_t stack_lo, uint32_t stack_hi) {
-    uint32_t teb = gpages(0, 0x2000);
+static uint32_t new_teb(uint32_t stack_lo, uint32_t stack_hi, uint32_t tid) {
+    uint32_t teb = gpages(0, 0x3000);
     W32(teb + 0x00, 0xFFFFFFFFu);
     W32(teb + 0x04, stack_hi);
     W32(teb + 0x08, stack_lo);
     W32(teb + 0x18, teb);
     W32(teb + 0x20, 0x1000);
-    W32(teb + 0x24, __atomic_fetch_add(&next_tid, 4, __ATOMIC_SEQ_CST));
-    W32(teb + 0x2C, teb + 0xE10);
+    W32(teb + 0x24, tid);
+    W32(teb + 0x2C, teb + 0x2FF0);                             /* no static TLS in this game */
     W32(teb + 0x30, g_peb);
+    W32(teb + 0xF94, teb + 0x1000);
     return teb;
 }
 
@@ -79,120 +83,174 @@ CPU *cpu_alloc(void) {
     return c;
 }
 
-static void cpu_on_new_stack(CPU *c, uint32_t size) {
-    uint32_t lo = gpages(0, size);
+static uint32_t cpu_on_new_stack(CPU *c, uint32_t size, uint32_t *lo_out) {
+    uint32_t lo = gpages(0, size), tid = __atomic_fetch_add(&next_tid, 4, __ATOMIC_SEQ_CST);
     if (!lo) hle_fatal("no guest memory for a %u-byte stack", size);
-    c->fs_base = new_teb(lo, lo + size);
+    c->fs_base = new_teb(lo, lo + size, tid);
     c->esp = lo + size - 64u;
+    *lo_out = lo;
+    return tid;
 }
 
-/* a CPU with its own guest stack and TEB, for host threads that call game code (the XAudio2 engine thread) */
+/* a CPU with its own guest stack and TEB, for host threads that call game code (sound, timers) */
+static Thread *thread_new(uint32_t stack);
+static void thread_list_add(Thread *t);
 CPU *cpu_guest_thread_context(uint32_t stack);
 CPU *cpu_guest_thread_context(uint32_t stack) {
-    CPU *c = cpu_alloc();
-    cpu_on_new_stack(c, stack);
-    return c;
+    Thread *t = thread_new(stack);
+    t->started = 1;
+    t->th = pthread_self();
+    thread_list_add(t);
+    self_thread = t;
+    usf_interp_thread(t->c);
+    return t->c;
 }
 
 /* ---- threads ---- */
-
-typedef struct {
-    CPU *c;
-    uint32_t start, param;
-    pthread_t th;
-    uint32_t exit_code;
-    int done, suspended;
-    pthread_mutex_t m;
-    pthread_cond_t cv;
-} Thread;
-
-static __thread Thread *self_thread;
-
-void usf_perf_thread(void);   /* android_perf.c: the fast cores and the frame-time hints (empty off Android) */
-void usf_perf_frame(void);
-static void *thread_main(void *p) {
-    Thread *t = p;
-    self_thread = t;
-    usf_perf_thread();
-    pthread_mutex_lock(&t->m);
-    while (t->suspended) pthread_cond_wait(&t->cv, &t->m);
-    pthread_mutex_unlock(&t->m);
-    uint32_t r = guest_call(t->c, t->start, CONV_STDCALL, 1, t->param);
-    pthread_mutex_lock(&t->m);
-    t->exit_code = r;
-    t->done = 1;
-    pthread_cond_broadcast(&t->cv);
-    pthread_mutex_unlock(&t->m);
-    return NULL;
-}
-
-int thread_wait(void *obj, uint32_t ms);   /* used by WaitForSingleObject (hle_k32_sync.c) */
-int thread_wait(void *obj, uint32_t ms) {
-    Thread *t = obj;
-    pthread_mutex_lock(&t->m);
-    int ok = 1;
-    if (ms == 0xFFFFFFFFu) { while (!t->done) pthread_cond_wait(&t->cv, &t->m); }
-    else {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec += ms / 1000; ts.tv_nsec += (long)(ms % 1000) * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-        while (!t->done && ok) ok = pthread_cond_timedwait(&t->cv, &t->m, &ts) == 0;
-        ok = t->done;
-    }
-    pthread_mutex_unlock(&t->m);
-    return ok;
-}
-
-uint32_t k32_CreateThread(CPU *c, uint32_t a) {
-    uint32_t stack = ARG(1) ? ARG(1) : 0x100000u;
+static Thread *thread_new(uint32_t stack) {
     Thread *t = calloc(1, sizeof *t);
+    t->w.kind = H_THREAD;
+    t->w.manual = 1;
+    t->w.refs = 1;
+    pthread_cond_init(&t->w.cond, NULL);
     t->c = cpu_alloc();
-    cpu_on_new_stack(t->c, stack < 0x40000u ? 0x40000u : (stack + 0xFFFFu) & ~0xFFFFu);
-    t->start = ARG(2);
-    t->param = ARG(3);
-    t->suspended = (ARG(4) & 4u) != 0;     /* CREATE_SUSPENDED */
-    pthread_mutex_init(&t->m, NULL);
-    pthread_cond_init(&t->cv, NULL);
-    uint32_t h = handle_new(H_THREAD, t);
-    if (ARG(5)) W32(ARG(5), R32(t->c->fs_base + 0x24));
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setstacksize(&at, 8u << 20);
-    pthread_create(&t->th, &at, thread_main, t);
-    usf_log("CreateThread start %08x param %08x -> handle %x%s\n", t->start, t->param, h, t->suspended ? " (suspended)" : "");
-    (void)c;
-    return h;
+    t->c->thread = t;
+    t->tid = cpu_on_new_stack(t->c, stack, &t->stack_lo);
+    t->stack_hi = t->stack_lo + stack;
+    return t;
 }
+static void thread_list_add(Thread *t) {
+    pthread_mutex_lock(&g_wlock);
+    t->next = g_threads;
+    g_threads = t;
+    pthread_mutex_unlock(&g_wlock);
+}
+static void thread_list_remove(Thread *t) {
+    pthread_mutex_lock(&g_wlock);
+    for (Thread **p = &g_threads; *p; p = &(*p)->next) if (*p == t) { *p = t->next; break; }
+    pthread_mutex_unlock(&g_wlock);
+}
+Thread *thread_self(void) { return self_thread; }
 
-uint32_t k32_ResumeThread(CPU *c, uint32_t a) {
-    Thread *t = handle_get(ARG(0), H_THREAD);
-    (void)c;
-    if (!t) return 0xFFFFFFFFu;
-    pthread_mutex_lock(&t->m);
-    uint32_t prev = (uint32_t)t->suspended;
-    t->suspended = 0;
-    pthread_cond_broadcast(&t->cv);
-    pthread_mutex_unlock(&t->m);
+/* ---- stopping a thread ---- */
+#define STOP_SIGNAL SIGURG
+void thread_park(Thread *t) {
+    t->stopped = 1;
+    struct timespec d = {0, 20000};
+    while (__atomic_load_n(&t->stop_req, __ATOMIC_SEQ_CST)) nanosleep(&d, NULL);
+    t->stopped = 0;
+}
+static void on_stop(int sig) {
+    int e = errno;
+    Thread *t = self_thread;
+    (void)sig;
+    if (t && t->stop_req && !t->c->in_hle) thread_park(t);
+    errno = e;
+}
+static uint32_t suspend_thread(Thread *t) {
+    pthread_mutex_lock(&g_wlock);
+    uint32_t prev = (uint32_t)t->suspend++;
+    int live = t->started && !t->w.signaled;
+    pthread_mutex_unlock(&g_wlock);
+    if (prev || !live) return prev;
+    __atomic_store_n(&t->stop_req, 1, __ATOMIC_SEQ_CST);
+    if (t == self_thread) return prev;                        /* stops when this call ends */
+    for (int i = 0; !__atomic_load_n(&t->c->in_hle, __ATOMIC_SEQ_CST) && !t->stopped && !t->w.signaled; i++) {
+        if (i % 50 == 0) pthread_kill(t->th, STOP_SIGNAL);
+        struct timespec d = {0, 20000};
+        nanosleep(&d, NULL);
+    }
+    return prev;
+}
+static uint32_t resume_thread(Thread *t) {
+    pthread_mutex_lock(&g_wlock);
+    uint32_t prev = (uint32_t)t->suspend;
+    if (t->suspend > 0) t->suspend--;
+    int go = !t->suspend;
+    if (go) { __atomic_store_n(&t->stop_req, 0, __ATOMIC_SEQ_CST); pthread_cond_broadcast(&t->w.cond); }
+    pthread_mutex_unlock(&g_wlock);
     return prev;
 }
 
+static void *thread_main(void *p) {
+    Thread *t = p;
+    self_thread = t;
+    usf_interp_thread(t->c);
+    pthread_mutex_lock(&g_wlock);
+    while (t->suspend) pthread_cond_wait(&t->w.cond, &g_wlock);  /* CREATE_SUSPENDED */
+    t->started = 1;
+    pthread_mutex_unlock(&g_wlock);
+    thread_attach_modules(t->c, 2);
+    uint32_t r = guest_call(t->c, t->start, CONV_STDCALL, 1, t->param);
+    thread_attach_modules(t->c, 3);
+    t->exit_code = r;
+    thread_list_remove(t);
+    thread_signal_end(t);
+    return NULL;
+}
+
+uint32_t k32_CreateThread(CPU *c, uint32_t a) {
+    uint32_t stack = (ARG(4) & 0x10000u) && ARG(1) ? ARG(1) : ARG(1) > 0x100000u ? ARG(1) : 0x100000u;
+    stack = stack < 0x40000u ? 0x40000u : (stack + 0xFFFFu) & ~0xFFFFu;
+    (void)c;
+    Thread *t = thread_new(stack);
+    t->start = ARG(2);
+    t->param = ARG(3);
+    t->suspend = (ARG(4) & 4u) != 0;     /* CREATE_SUSPENDED */
+    uint32_t h = handle_new(H_THREAD, t);
+    if (ARG(5)) W32(ARG(5), t->tid);
+    thread_list_add(t);
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 8u << 20);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    int e = pthread_create(&t->th, &at, thread_main, t);
+    if (e) hle_fatal("pthread_create: %s", strerror(e));
+    usf_log("CreateThread start %08x param %08x -> handle %x tid %x%s\n", t->start, t->param, h, t->tid, t->suspend ? " (suspended)" : "");
+    return h;
+}
+
+static Thread *thread_of(uint32_t h) {
+    if (h == 0xFFFFFFFEu) return self_thread;
+    return handle_get(h, H_THREAD);
+}
+uint32_t k32_SuspendThread(CPU *c, uint32_t a) { (void)c; Thread *t = thread_of(ARG(0)); return t ? suspend_thread(t) : 0xFFFFFFFFu; }
+uint32_t k32_ResumeThread(CPU *c, uint32_t a) { (void)c; Thread *t = thread_of(ARG(0)); return t ? resume_thread(t) : 0xFFFFFFFFu; }
+
+void ctx_store(CPU *c, uint32_t p, uint32_t eip);
+uint32_t k32_GetThreadContext(CPU *c, uint32_t a) {
+    Thread *t = thread_of(ARG(0));
+    if (!t) { set_last_error(c, 6); return 0; }
+    uint32_t want = R32(ARG(1));
+    IFrame *f = t->c->interp;
+    uint32_t eip = t->c->in_hle || !f ? R32(t->c->esp) : (uint32_t)(f->cur - usf_mem);
+    if ((want & 0x20u) == 0) {                                 /* the caller gave a CONTEXT without extended registers? */
+        uint8_t keep[512];
+        memcpy(keep, HOST(ARG(1) + 0xCC), 512);
+        ctx_store(t->c, ARG(1), eip);
+        memcpy(HOST(ARG(1) + 0xCC), keep, 512);
+    } else ctx_store(t->c, ARG(1), eip);
+    W32(ARG(1), want);
+    return 1;
+}
+
 uint32_t k32_GetExitCodeThread(CPU *c, uint32_t a) {
-    Thread *t = handle_get(ARG(0), H_THREAD);
+    Thread *t = thread_of(ARG(0));
     (void)c;
     if (!t) return 0;
-    W32(ARG(1), t->done ? t->exit_code : 259u /* STILL_ACTIVE */);
+    W32(ARG(1), t->w.signaled ? t->exit_code : 259u /* STILL_ACTIVE */);
     return 1;
 }
 
 uint32_t k32_ExitThread(CPU *c, uint32_t a) {
-    (void)c;
-    if (self_thread) {
-        pthread_mutex_lock(&self_thread->m);
-        self_thread->exit_code = ARG(0);
-        self_thread->done = 1;
-        pthread_cond_broadcast(&self_thread->cv);
-        pthread_mutex_unlock(&self_thread->m);
+    uint32_t code = ARG(0);
+    Thread *t = self_thread;
+    if (t) {
+        c->in_hle = 0;
+        thread_attach_modules(c, 3);
+        t->exit_code = code;
+        thread_list_remove(t);
+        thread_signal_end(t);
     }
     pthread_exit(NULL);
 }
@@ -201,160 +259,97 @@ uint32_t k32_GetCurrentThreadId(CPU *c, uint32_t a) { (void)a; return R32(c->fs_
 uint32_t k32_GetCurrentProcessId(CPU *c, uint32_t a) { (void)c; (void)a; return 0x1000; }
 uint32_t k32_GetCurrentThread(CPU *c, uint32_t a) { (void)c; (void)a; return 0xFFFFFFFEu; }
 uint32_t k32_GetCurrentProcess(CPU *c, uint32_t a) { (void)c; (void)a; return 0xFFFFFFFFu; }
-
-uint32_t k32_ExitProcess(CPU *c, uint32_t a) {
-    (void)c;
-    fprintf(stderr, "usf: ExitProcess(%u)\n", ARG(0));
-    ach_export_exit();                                       /* jogo.lock: the game is no longer running */
-    fflush(NULL);
-    _exit((int)ARG(0));
+uint32_t k32_OpenThread(CPU *c, uint32_t a) {
+    uint32_t h = 0;
+    pthread_mutex_lock(&g_wlock);
+    for (Thread *t = g_threads; t; t = t->next) if (t->tid == ARG(2)) { t->w.refs++; h = handle_new(H_THREAD, t); break; }
+    pthread_mutex_unlock(&g_wlock);
+    if (!h) set_last_error(c, 87);
+    return h;
 }
+uint32_t k32_SetThreadPriority(CPU *c, uint32_t a) { (void)c; Thread *t = thread_of(ARG(0)); if (t) t->priority = (int)ARG(1); return 1; }
+uint32_t k32_GetThreadPriority(CPU *c, uint32_t a) { (void)c; Thread *t = thread_of(ARG(0)); return t ? (uint32_t)t->priority : 0; }
 
-uint32_t k32_TerminateProcess(CPU *c, uint32_t a) {
-    (void)c;
-    fprintf(stderr, "usf: TerminateProcess(%08x, %u)\n", ARG(0), ARG(1));
-    ach_export_exit();
+static void leave(const char *why, uint32_t code) {
+    fprintf(stderr, "usf: %s(%u)\n", why, code);
+    if (getenv("USF_LOG_EXIT")) { void usf_dump_state(CPU *, uint32_t); if (self_thread) usf_dump_state(self_thread->c, R32(self_thread->c->esp)); }
     fflush(NULL);
-    _exit((int)ARG(1));
+    _exit((int)(code & 0xFF));
+}
+uint32_t k32_ExitProcess(CPU *c, uint32_t a) { (void)c; leave("ExitProcess", ARG(0)); return 0; }
+uint32_t k32_TerminateProcess(CPU *c, uint32_t a) {
+    if (ARG(0) != 0xFFFFFFFFu) { set_last_error(c, 5); return 0; }
+    leave("TerminateProcess", ARG(1));
+    return 0;
 }
 
 /* ---- TLS and last error ---- */
-
+static uint32_t tls_slot(CPU *c, uint32_t i) { return i < 64 ? c->fs_base + 0xE10u + 4u * i : c->fs_base + 0x1000u + 4u * (i - 64u); }
 uint32_t k32_TlsAlloc(CPU *c, uint32_t a) {
     (void)c; (void)a;
     pthread_mutex_lock(&tls_lock);
-    for (uint32_t i = 0; i < 64; i++)
+    for (uint32_t i = 1; i < NTLS; i++)
         if (!tls_used[i]) { tls_used[i] = 1; pthread_mutex_unlock(&tls_lock); return i; }
     pthread_mutex_unlock(&tls_lock);
     return 0xFFFFFFFFu;
 }
-uint32_t k32_TlsFree(CPU *c, uint32_t a) { (void)c; if (ARG(0) < 64) tls_used[ARG(0)] = 0; return 1; }
+uint32_t k32_TlsFree(CPU *c, uint32_t a) {
+    (void)c;
+    if (ARG(0) >= NTLS) return 0;
+    pthread_mutex_lock(&g_wlock);
+    for (Thread *t = g_threads; t; t = t->next) W32(tls_slot(t->c, ARG(0)), 0);
+    pthread_mutex_unlock(&g_wlock);
+    tls_used[ARG(0)] = 0;
+    return 1;
+}
 uint32_t k32_TlsGetValue(CPU *c, uint32_t a) {
     set_last_error(c, 0);
-    return ARG(0) < 64 ? R32(c->fs_base + 0xE10u + 4u * ARG(0)) : 0;
+    return ARG(0) < NTLS ? R32(tls_slot(c, ARG(0))) : 0;
 }
 uint32_t k32_TlsSetValue(CPU *c, uint32_t a) {
-    if (ARG(0) >= 64) return 0;
-    W32(c->fs_base + 0xE10u + 4u * ARG(0), ARG(1));
+    if (ARG(0) >= NTLS) { set_last_error(c, 87); return 0; }
+    W32(tls_slot(c, ARG(0)), ARG(1));
     return 1;
 }
 uint32_t k32_GetLastError(CPU *c, uint32_t a) { (void)a; return R32(c->fs_base + 0x34u); }
 uint32_t k32_SetLastError(CPU *c, uint32_t a) { set_last_error(c, ARG(0)); return 0; }
 
-/* ---- command line, modules ---- */
-
 uint32_t k32_GetCommandLineA(CPU *c, uint32_t a) { (void)c; (void)a; return g_cmdline_a; }
-uint32_t k32_GetCommandLineW_addr(void) { return g_cmdline_w; }
-
-uint32_t k32_GetModuleHandleA(CPU *c, uint32_t a) {
-    (void)c;
-    if (!ARG(0)) return g_image_base;
-    uint32_t b = module_base(STR(ARG(0)));
-    return b ? b : 0x10000000u | (uint32_t)(strlen(STR(ARG(0))) * 0x101u & 0xFFFF);
-}
-
-uint32_t k32_GetModuleHandleW(CPU *c, uint32_t a) {
-    (void)c;
-    if (!ARG(0)) return g_image_base;
-    char name[256];
-    w2utf8(ARG(0), name, sizeof name);
-    usf_log("GetModuleHandleW(%s)\n", name);
-    return 0x10000000u | (uint32_t)(strlen(name) * 0x101u & 0xFFFF);   /* a fake, stable module handle */
-}
-
-static uint32_t module_name(uint32_t h, char *out, size_t n) {
-    if (h == 0 || h == g_image_base) return (uint32_t)snprintf(out, n, "C:\\USFIV\\SSFIV.exe");
-    if (h && h == module_base("cryptopp.dll")) return (uint32_t)snprintf(out, n, "C:\\USFIV\\cryptopp.dll");   /* its self-check reads it */
-    return (uint32_t)snprintf(out, n, "C:\\Windows\\System32\\module.dll");
-}
-
-uint32_t k32_GetModuleFileNameA(CPU *c, uint32_t a) {
-    char buf[260];
-    uint32_t len = module_name(ARG(0), buf, sizeof buf);
-    if (len >= ARG(2)) len = ARG(2) ? ARG(2) - 1 : 0;
-    memcpy(HOST(ARG(1)), buf, len);
-    W8(ARG(1) + len, 0);
-    set_last_error(c, 0);
-    return len;
-}
-
-uint32_t k32_GetModuleFileNameW(CPU *c, uint32_t a) {
-    char buf[260];
-    uint32_t len = module_name(ARG(0), buf, sizeof buf);
-    if (len >= ARG(2)) len = ARG(2) ? ARG(2) - 1 : 0;
-    buf[len] = 0;
-    utf8_to_w(buf, ARG(1), ARG(2));
-    set_last_error(c, 0);
-    return len;
-}
-
-/* LoadLibrary: every DLL "loads"; its functions come from our tables. The handle encodes nothing. */
-static char loaded_names[64][64];
-static uint32_t nloaded;
-
-static uint32_t load_library(const char *name) {
-    for (uint32_t i = 0; i < nloaded; i++)
-        if (!strcasecmp(loaded_names[i], name)) return 0x60000000u + 0x10000u * i;
-    if (nloaded >= 64) return 0;
-    snprintf(loaded_names[nloaded], 64, "%s", name);
-    usf_log("LoadLibrary(%s) -> %08x\n", name, 0x60000000u + 0x10000u * nloaded);
-    return 0x60000000u + 0x10000u * nloaded++;
-}
-
-uint32_t k32_LoadLibraryA(CPU *c, uint32_t a) { (void)c; return load_library(STR(ARG(0))); }
-uint32_t k32_LoadLibraryW(CPU *c, uint32_t a) {
-    char name[256];
-    (void)c;
-    w2utf8(ARG(0), name, sizeof name);
-    return load_library(name);
-}
-uint32_t k32_FreeLibrary(CPU *c, uint32_t a) { (void)c; (void)a; return 1; }
-
-/* the C runtime's operator new / delete (msvcr90.dll on Windows; Crypto++ asks for them by name) */
-static uint32_t op_new(CPU *c, uint32_t a) { (void)c; return gmalloc(ARG(0) ? ARG(0) : 1); }
-static uint32_t op_delete(CPU *c, uint32_t a) { (void)c; gfree(ARG(0)); return 0; }
-
-uint32_t k32_GetProcAddress(CPU *c, uint32_t a) {
-    uint32_t h = ARG(0), p = ARG(1);
-    char name[128];
-    if (p < 0x10000u) snprintf(name, sizeof name, "#%u", p);
-    else snprintf(name, sizeof name, "%s", STR(p));
-    if (!strcmp(name, "??2@YAPAXI@Z")) return usf_thunk_fn("operator new", op_new, 0, CONV_CDECL);
-    if (!strcmp(name, "??3@YAXPAX@Z")) return usf_thunk_fn("operator delete", op_delete, 0, CONV_CDECL);
-    const char *dll = "*";
-    if (h >= 0x60000000u && (h - 0x60000000u) / 0x10000u < nloaded) dll = loaded_names[(h - 0x60000000u) / 0x10000u];
-    const HleImport *imp = hle_find(dll, name);
-    if (!imp) imp = hle_find("*", name);
-    if (!imp || !imp->fn) {
-        usf_log("GetProcAddress(%s, %s) -> not available\n", dll, name);
-        set_last_error(c, 127);              /* ERROR_PROC_NOT_FOUND */
-        return 0;
-    }
-    return usf_thunk_fn(name, imp->fn, imp->nargs, imp->conv);
-}
+uint32_t k32_GetCommandLineW(CPU *c, uint32_t a) { (void)c; (void)a; return g_cmdline_w; }
 
 /* ---- startup ---- */
+#define EXE "FireProWrestlingW.exe"
 
 static void build_peb(void) {
-    g_peb = gpages(0, 0x10000);
+    g_peb = gpages(0x20000u, 0x10000);
+    if (!g_peb) g_peb = gpages(0, 0x10000);
     W32(g_peb + 0x08, g_image_base);
     W32(g_peb + 0x18, 0x00150000u);          /* ProcessHeap: the handle GetProcessHeap returns */
+    W32(g_peb + 0x64, 4);                    /* NumberOfProcessors */
+    W32(g_peb + 0xA4, 6); W32(g_peb + 0xA8, 1); W16(g_peb + 0xAC, 7601); W32(g_peb + 0xB0, 2);
+    char cl[2048];
+    const char *args = getenv("USF_ARGS");
+    snprintf(cl, sizeof cl, "\"C:\\FPWW\\" EXE "\" %s", args ? args : "-force-d3d9");
     g_cmdline_a = g_peb + 0x1000;
-    const char *cl = "\"C:\\USFIV\\SSFIV.exe\"";
     memcpy(HOST(g_cmdline_a), cl, strlen(cl) + 1);
     g_cmdline_w = g_peb + 0x2000;
-    utf8_to_w(cl, g_cmdline_w, 256);
+    utf8_to_w(cl, g_cmdline_w, 2048);
+    fprintf(stderr, "usf: command line: %s\n", cl);
 }
 
 #ifdef __ANDROID__
 #include <SDL3/SDL_main.h>      /* main becomes SDL_main, called by SDLActivity: argv = game folder, data folder */
 #include <android/log.h>
 static int log_pipe[2];
-static void *log_thread(void *arg) {     /* stderr -> logcat (tag "usfiv"), line by line */
+static void *log_thread(void *arg) {     /* stderr -> logcat (tag "fpww") and <data>/log.txt, line by line */
     (void)arg;
-    char line[1024];
-    FILE *in = fdopen(log_pipe[0], "r");
-    while (in && fgets(line, sizeof line, in)) __android_log_write(ANDROID_LOG_INFO, "usfiv", line);
+    char line[1024], path[1100];
+    snprintf(path, sizeof path, "%s/log.txt", g_data_dir);
+    FILE *in = fdopen(log_pipe[0], "r"), *out = fopen(path, "w");
+    while (in && fgets(line, sizeof line, in)) {
+        __android_log_write(ANDROID_LOG_INFO, "fpww", line);
+        if (out) { fputs(line, out); fflush(out); }
+    }
     return NULL;
 }
 static void android_log(void) {
@@ -365,20 +360,17 @@ static void android_log(void) {
 #endif
 
 int main(int argc, char **argv) {
-#ifdef __ANDROID__
-    android_log();
-    usf_perf_thread();                                       /* the main thread runs the game too */
-#endif
     g_headless = getenv("USF_HEADLESS") != NULL;
-    if (g_headless) setenv("SDL_AUDIO_DRIVER", "dummy", 1);   /* sound is mixed (and can be dumped) but not played */
     const char *data = getenv("USF_DATA");
     if (!data && argc > 2) data = argv[2];
     if (data) snprintf(g_data_dir, sizeof g_data_dir, "%s", data);
-    else snprintf(g_data_dir, sizeof g_data_dir, "%s/.local/share/usfiv-pc", getenv("HOME"));
+    else snprintf(g_data_dir, sizeof g_data_dir, "%s/.local/share/fpww", getenv("HOME") ? getenv("HOME") : "/tmp");
     mkdir(g_data_dir, 0755);
 #ifdef __ANDROID__
-    {   /* development: <data>/env.txt lines KEY=VALUE become environment variables (USF_SHOT, USF_LOG...) */
-        char ep[1100], line[512];
+    android_log();
+#endif
+    {   /* <data>/env.txt: lines KEY=VALUE become environment variables (USF_LOG, USF_ARGS...) */
+        char ep[1100], line[1024];
         snprintf(ep, sizeof ep, "%s/env.txt", g_data_dir);
         FILE *ef = fopen(ep, "r");
         while (ef && fgets(line, sizeof line, ef)) {
@@ -388,44 +380,36 @@ int main(int argc, char **argv) {
         }
         if (ef) fclose(ef);
     }
-#endif
-    const char *game = getenv("USFIV_GAME");
-    snprintf(g_game_dir, sizeof g_game_dir, "%s",
-             game ? game : (argc > 1 ? argv[1] : ""));
-    if (!g_game_dir[0])
-        snprintf(g_game_dir, sizeof g_game_dir, "%s/.local/share/Steam/steamapps/common/Super Street Fighter IV - Arcade Edition",
-                 getenv("HOME"));
+    if (g_headless) setenv("SDL_AUDIO_DRIVER", "dummy", 1);   /* sound is mixed but not played */
+    const char *game = getenv("FPWW_GAME");
+    snprintf(g_game_dir, sizeof g_game_dir, "%s", game ? game : (argc > 1 ? argv[1] : "."));
     usf_log_on = getenv("USF_LOG") != NULL;
-    usf_mem = mmap(NULL, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    usf_mem = mmap(NULL, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (usf_mem == MAP_FAILED) { perror("usf: reserve 4 GiB"); return 1; }
     mprotect(usf_mem, 0x10000, PROT_NONE);  /* null pointer accesses fault */
     heap_init();
     callsites_init();
-    if (!getenv("USF_EXTRA_STARTS")) {                       /* absolute path: the process changes directory */
-        static char es[1200];
-        if (getcwd(es, 1000)) { strcat(es, "/private/analysis/extra_starts.txt"); setenv("USF_EXTRA_STARTS", es, 0); }
-    }                        /* before chdir: the table path is relative to the repository */
+    struct sigaction sa = {0};
+    sa.sa_handler = on_stop;
+    sa.sa_flags = SA_RESTART;
+    sigaction(STOP_SIGNAL, &sa, NULL);
+
+    Thread *t = thread_new(0x400000u);
+    t->started = 1;
+    t->th = pthread_self();
+    thread_list_add(t);
+    self_thread = t;
+    CPU *c = t->c;
+    usf_interp_thread(c);
     char exe[1200];
-    uint32_t dll_entry = 0;
-    extern const unsigned usf_table_cryptopp_count __attribute__((weak));
-    if (&usf_table_cryptopp_count) {                          /* the lifted Crypto++ DLL is linked in */
-        snprintf(exe, sizeof exe, "%s/cryptopp.dll", g_game_dir);
-        if (load_module(exe, "cryptopp.dll", &dll_entry)) { fprintf(stderr, "usf: cannot load %s\n", exe); return 1; }
-    }
-    snprintf(exe, sizeof exe, "%s/SSFIV.exe", g_game_dir);
-    if (load_image(exe)) { fprintf(stderr, "usf: cannot load %s\n", exe); return 1; }
-    if (chdir(g_game_dir)) { perror("usf: chdir to the game folder"); return 1; }
+    snprintf(exe, sizeof exe, "%s/" EXE, g_game_dir);
+    int r = load_image(c, exe, "C:\\FPWW\\" EXE);
+    if (r) { fprintf(stderr, "usf: cannot load %s (%d)\n", exe, r); return 1; }
     build_peb();
-    CPU *c = cpu_alloc();
-    cpu_on_new_stack(c, 0x400000u);
-    if (dll_entry) {                                          /* DllMain(hinst, DLL_PROCESS_ATTACH, NULL) */
-        uint32_t r = guest_call(c, dll_entry, CONV_STDCALL, 3, module_base("cryptopp.dll"), 1u, 0u);
-        usf_log("cryptopp.dll DllMain -> %u\n", r);
-    }
-    fprintf(stderr, "usf: starting SSFIV.exe at %08x (game folder %s)\n", g_entry, g_game_dir);
-    c->esp -= 4u;
-    W32(c->esp, THUNK_BASE - 16u);
-    usf_icall(c, g_entry);
-    fprintf(stderr, "usf: entry point returned eax=%08x\n", c->eax);
-    return (int)c->eax;
+    W32(c->fs_base + 0x30, g_peb);
+    W32(g_peb + 0x08, g_image_base);
+    fprintf(stderr, "usf: starting " EXE " at %08x (game folder %s)\n", g_entry, g_game_dir);
+    uint32_t rc = guest_call(c, g_entry, CONV_STDCALL, 0);
+    fprintf(stderr, "usf: entry point returned eax=%08x\n", rc);
+    return (int)rc;
 }

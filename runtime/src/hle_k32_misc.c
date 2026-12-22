@@ -28,53 +28,15 @@ uint32_t k32_HeapAlloc(CPU *c, uint32_t a) {
 }
 uint32_t k32_HeapFree(CPU *c, uint32_t a) { (void)c; gfree(ARG(2)); return 1; }
 uint32_t k32_HeapSize(CPU *c, uint32_t a) { (void)c; return gsize(ARG(2)); }
-uint32_t k32_HeapReAlloc(CPU *c, uint32_t a) {
-    (void)c;
-    uint32_t old = gsize(ARG(2)), n = grealloc(ARG(2), ARG(3));
-    if (n && (ARG(1) & 8u) && ARG(3) > old) memset(HOST(n + old), 0, ARG(3) - old);
-    return n;
-}
 uint32_t k32_LocalAlloc(CPU *c, uint32_t a) { (void)c; return (ARG(0) & 0x40u) ? gcalloc(ARG(1)) : gmalloc(ARG(1)); }
 uint32_t x_CoTaskMemAlloc(CPU *c, uint32_t a) { (void)c; return gmalloc(ARG(0)); }
 uint32_t x_CoTaskMemFree(CPU *c, uint32_t a) { (void)c; gfree(ARG(0)); return 0; }
 
-uint32_t k32_VirtualAlloc(CPU *c, uint32_t a) {
-    uint32_t addr = ARG(0), size = ARG(1), type = ARG(2);
-    if (addr && !(type & 0x2000u)) return addr & ~0xFFFu;     /* MEM_COMMIT inside a reservation: already usable */
-    uint32_t r = gpages(addr & ~0xFFFFu, size);
-    if (!r) set_last_error(c, 8);                              /* ERROR_NOT_ENOUGH_MEMORY */
-    usf_log("VirtualAlloc(%08x, %u, %x) -> %08x\n", addr, size, type, r);
-    return r;
-}
-uint32_t k32_VirtualFree(CPU *c, uint32_t a) { (void)c; if (ARG(2) & 0x8000u) gpages_free(ARG(0)); return 1; }
 uint32_t k32_IsBadWritePtr(CPU *c, uint32_t a) { (void)c; return ARG(0) < 0x10000u; }
 
-uint32_t k32_GlobalMemoryStatusEx(CPU *c, uint32_t a) {
-    (void)c;
-    uint32_t p = ARG(0);
-    memset(HOST(p + 4), 0, 60);
-    W32(p + 4, 30);                                            /* memory load % */
-    W64(p + 8, 8ull << 30);                                    /* total physical */
-    W64(p + 16, 6ull << 30);                                   /* available physical */
-    W64(p + 24, 16ull << 30);
-    W64(p + 32, 12ull << 30);
-    W64(p + 40, 2ull << 30);                                   /* total virtual (32-bit process) */
-    W64(p + 48, 1536ull << 20);
-    return 1;
-}
 
 /* ---- environment and startup ---- */
-uint32_t k32_GetEnvironmentStringsW(CPU *c, uint32_t a) {
-    (void)c; (void)a;
-    static const char *env[] = {"SystemRoot=C:\\Windows", "USERPROFILE=C:\\Users\\player", "TEMP=C:\\Temp",
-                                "APPDATA=C:\\Users\\player\\AppData\\Roaming", NULL};
-    uint32_t p = gmalloc(1024), o = p;
-    for (int i = 0; env[i]; i++) { utf8_to_w(env[i], o, 200); o += 2u * ((uint32_t)wlen(o) + 1u); }
-    W16(o, 0);
-    return p;
-}
 uint32_t k32_FreeEnvironmentStringsW(CPU *c, uint32_t a) { (void)c; gfree(ARG(0)); return 1; }
-uint32_t k32_SetEnvironmentVariableA(CPU *c, uint32_t a) { (void)c; (void)a; return 1; }
 
 uint32_t k32_GetStartupInfoW(CPU *c, uint32_t a) {
     (void)c;
@@ -93,8 +55,6 @@ uint32_t k32_GetConsoleMode(CPU *c, uint32_t a) { set_last_error(c, 6); (void)a;
 uint32_t k32_SetErrorMode(CPU *c, uint32_t a) { (void)c; (void)a; return 0; }
 uint32_t k32_IsDebuggerPresent(CPU *c, uint32_t a) { (void)c; (void)a; return 0; }
 uint32_t k32_OutputDebugStringA(CPU *c, uint32_t a) { (void)c; fprintf(stderr, "[debug] %s", STR(ARG(0))); return 0; }
-uint32_t k32_SetUnhandledExceptionFilter(CPU *c, uint32_t a) { (void)c; (void)a; return 0; }
-uint32_t k32_UnhandledExceptionFilter(CPU *c, uint32_t a) { (void)c; (void)a; return 1; }
 uint32_t k32_EncodePointer(CPU *c, uint32_t a) { (void)c; return ARG(0); }
 uint32_t k32_DecodePointer(CPU *c, uint32_t a) { (void)c; return ARG(0); }
 uint32_t k32_SetThreadExecutionState(CPU *c, uint32_t a) { (void)c; (void)a; return 0x80000000u; }
@@ -118,7 +78,7 @@ uint32_t k32_GetSystemInfo(CPU *c, uint32_t a) {
     memset(HOST(p), 0, 36);
     W32(p + 4, 4096);                                          /* page size */
     W32(p + 8, 0x10000);
-    W32(p + 12, 0x7FFEFFFF);
+    W32(p + 12, 0xFFFEFFFFu);                                   /* large address aware */
     W32(p + 16, 0xF);                                          /* active processor mask */
     W32(p + 20, 4);                                            /* processors */
     W32(p + 24, 586);
@@ -127,17 +87,6 @@ uint32_t k32_GetSystemInfo(CPU *c, uint32_t a) {
     return 0;
 }
 
-uint32_t k32_GetVersionExW(CPU *c, uint32_t a) {
-    (void)c;
-    uint32_t p = ARG(0);
-    W32(p + 4, 6);                                             /* Windows 7: 6.1.7601 SP1 */
-    W32(p + 8, 1);
-    W32(p + 12, 7601);
-    W32(p + 16, 2);                                            /* VER_PLATFORM_WIN32_NT */
-    utf8_to_w("Service Pack 1", p + 20, 128);
-    if (R32(p) >= 284) { W16(p + 276, 1); W16(p + 278, 0); W16(p + 280, 0x100); W8(p + 282, 1); }
-    return 1;
-}
 
 /*
  * GetProductInfo(osMajor, osMinor, spMajor, spMinor, *productType): the edition of Windows. The game never imports it:
@@ -376,59 +325,23 @@ uint32_t k32_SystemTimeToFileTime(CPU *c, uint32_t a) {
     W64(ARG(1), t * 10000000ull + R16(st + 14) * 10000ull + 116444736000000000ull);
     return 1;
 }
-uint32_t k32_FileTimeToLocalFileTime(CPU *c, uint32_t a) { (void)c; W64(ARG(1), R64(ARG(0))); return 1; }
-uint32_t k32_LocalFileTimeToFileTime(CPU *c, uint32_t a) { (void)c; W64(ARG(1), R64(ARG(0))); return 1; }
 uint32_t k32_CompareFileTime(CPU *c, uint32_t a) {
     (void)c;
     uint64_t x = R64(ARG(0)), y = R64(ARG(1));
     return x < y ? 0xFFFFFFFFu : x > y;
 }
-uint32_t k32_GetTimeZoneInformation(CPU *c, uint32_t a) { (void)c; memset(HOST(ARG(0)), 0, 172); return 0; }
-uint32_t k32_Sleep(CPU *c, uint32_t a) { (void)c; usleep(ARG(0) ? ARG(0) * 1000u : 0); if (!ARG(0)) sched_yield(); return 0; }
+uint32_t k32_Sleep(CPU *c, uint32_t a) {
+    uint32_t ms = ARG(0);
+    (void)c;
+    if (!ms) { sched_yield(); return 0; }
+    struct timespec d = {ms / 1000u, (long)(ms % 1000u) * 1000000L};
+    do nanosleep(&d, NULL); while (ms == 0xFFFFFFFFu);
+    return 0;
+}
 
 /* ---- COM and the device APIs not answered yet: fail cleanly so the game takes its "not available" path ---- */
 uint32_t x_CoInitializeEx(CPU *c, uint32_t a) { (void)c; (void)a; return 0; }
 uint32_t x_CoInitialize(CPU *c, uint32_t a) { (void)c; (void)a; return 0; }
 uint32_t x_CoUninitialize(CPU *c, uint32_t a) { (void)c; (void)a; return 0; }
-uint32_t dshow_create(uint32_t clsid, uint32_t out);
-uint32_t xaudio2_create(uint32_t clsid, uint32_t out);
-uint32_t x_CoCreateInstance(CPU *c, uint32_t a) {
-    (void)c;
-    if (dshow_create(ARG(0), ARG(4)) == 0) return 0;         /* DirectShow filter graph (movies) */
-    if (xaudio2_create(ARG(0), ARG(4)) == 0) return 0;       /* XAudio2 2.7 (the game's sound, through CRI) */
-    const uint8_t *g = HOST(ARG(0));
-    usf_log("CoCreateInstance {%08x-%04x-%04x-...}: class not registered\n", R32(ARG(0)), g[4] | g[5] << 8, g[6] | g[7] << 8);
-    if (ARG(4)) W32(ARG(4), 0);
-    return 0x80040154u;                                        /* REGDB_E_CLASSNOTREG */
-}
 
-/* RaiseException: MSVC's "set thread name" (0x406D1388) is for debuggers and is skipped. Anything else is a real
- * exception (C++ throw = 0xE06D7363): not supported yet, so it is reported. */
-uint32_t k32_RaiseException(CPU *c, uint32_t a) {
-    if (ARG(0) == 0x406D1388u) return 0;
-    fprintf(stderr, "usf: RaiseException %08x (flags %x, %u args) from %08x: exceptions are not handled yet\n", ARG(0),
-            ARG(1), ARG(2), R32(c->esp));
-    return 0;
-}
-
-/* ---- for cryptopp.dll ---- */
-#include <sys/random.h>
 uint32_t k32_HeapDestroy(CPU *c, uint32_t a) { (void)c; (void)a; return 1; }
-uint32_t k32_VirtualQuery(CPU *c, uint32_t a) {
-    (void)c;
-    uint32_t p = ARG(1);
-    memset(HOST(p), 0, 28);
-    W32(p, ARG(0) & ~0xFFFu); W32(p + 4, ARG(0) & ~0xFFFFu); W32(p + 8, 4); W32(p + 12, 0x1000);
-    W32(p + 16, 0x1000);                                       /* MEM_COMMIT */
-    W32(p + 20, 4);                                            /* PAGE_READWRITE */
-    W32(p + 24, 0x20000);                                      /* MEM_PRIVATE */
-    return 28;
-}
-uint32_t x_CryptAcquireContextA(CPU *c, uint32_t a) { (void)c; W32(ARG(0), 1); return 1; }
-uint32_t x_CryptReleaseContext(CPU *c, uint32_t a) { (void)c; (void)a; return 1; }
-uint32_t x_CryptGenRandom(CPU *c, uint32_t a) {
-    (void)c;
-    uint32_t n = ARG(1), got = 0;
-    while (got < n) { ssize_t r = getrandom(HOST(ARG(2) + got), n - got, 0); if (r <= 0) return 0; got += (uint32_t)r; }
-    return 1;
-}

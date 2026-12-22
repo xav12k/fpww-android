@@ -15,10 +15,10 @@ typedef struct {
     void (*fn)(CPU *c);
 } USFEntry;
 
-extern const USFEntry usf_table[];
-extern const unsigned usf_table_count;
+extern const USFEntry usf_table[] __attribute__((weak));
+extern const unsigned usf_table_count __attribute__((weak));
 /* tables of other lifted modules (DLLs shipped with the game); weak: absent when the module is not linked in */
-extern const USFEntry usf_table_cryptopp[] __attribute__((weak));
-extern const unsigned usf_table_cryptopp_count __attribute__((weak));
+extern const USFEntry usf_table_mono[] __attribute__((weak));
+extern const unsigned usf_table_mono_count __attribute__((weak));
 
 #endif

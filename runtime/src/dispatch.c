@@ -13,6 +13,8 @@
 #include <unistd.h>
 
 #include "hle.h"
+#include "interp.h"
+#include "thread.h"
 #include "usf/table.h"
 
 typedef struct {
@@ -56,6 +58,11 @@ uint32_t usf_thunk(const char *dll, const char *name) {
     return usf_thunk_fn(label, imp->fn, imp->nargs, imp->conv);
 }
 
+const char *thunk_label(uint32_t a);
+const char *thunk_label(uint32_t a) {
+    return a >= THUNK_BASE && a < THUNK_BASE + 16u * nthunks ? thunks[(a - THUNK_BASE) / 16u].label : NULL;
+}
+
 int usf_thunk_call(CPU *c, uint32_t target) {
     if (target < THUNK_BASE || target >= THUNK_BASE + 16u * nthunks || (target & 15u)) return 0;
     Thunk *t = &thunks[(target - THUNK_BASE) / 16u];
@@ -68,6 +75,7 @@ int usf_thunk_call(CPU *c, uint32_t target) {
         fprintf(stderr, "[%08x] %s(%08x, %08x, %08x, %08x)\n", R32(c->esp), t->label, R32(a), R32(a + 4), R32(a + 8),
                 R32(a + 12));
     uint32_t r = 0;
+    __atomic_store_n(&c->in_hle, c->in_hle + 1u, __ATOMIC_SEQ_CST);
     if (t->fn) {
         r = t->fn(c, a);
     } else if (t->calls == 1) {
@@ -76,6 +84,9 @@ int usf_thunk_call(CPU *c, uint32_t target) {
     c->eax = r;
     if (t->conv == CONV_CALLSITE) c->esp += 4u + callsite_args(R32(c->esp));
     else c->esp += 4u + (t->conv == CONV_STDCALL ? 4u * (uint32_t)t->nargs : 0u);
+    __atomic_store_n(&c->in_hle, c->in_hle - 1u, __ATOMIC_SEQ_CST);
+    Thread *th = c->thread;
+    if (__builtin_expect(th && th->stop_req, 0) && !c->in_hle) thread_park(th);   /* suspended meanwhile */
     return 1;
 }
 
@@ -87,7 +98,7 @@ int usf_thunk_call(CPU *c, uint32_t target) {
 static uint64_t icache[1u << ICACHE_BITS];
 static void (*const *icache_fn(uint64_t v))(CPU *) {
     uint32_t i = (uint32_t)v;
-    if (i & 0x80000000u) return &usf_table_cryptopp[i & 0x7FFFFFFFu].fn;
+    if (i & 0x80000000u) return &usf_table_mono[i & 0x7FFFFFFFu].fn;
     return &usf_table[i].fn;
 }
 static long find_index(const USFEntry *t, unsigned n, uint32_t a) {
@@ -99,18 +110,36 @@ static long find_index(const USFEntry *t, unsigned n, uint32_t a) {
     return lo < n && t[lo].addr == a ? (long)lo : -1;
 }
 
-void usf_icall(CPU *c, uint32_t target) {
+/* the lifted function at `target`, or NULL */
+static void (*lifted_at(uint32_t target))(CPU *) {
+    if (!usf_table || !usf_table_count) return NULL;          /* built without lifted code: everything is interpreted */
     uint32_t h = (target * 2654435761u) >> (32 - ICACHE_BITS);
     uint64_t v = __atomic_load_n(&icache[h], __ATOMIC_RELAXED);
-    if (v && (uint32_t)(v >> 32) == target) { (*icache_fn(v))(c); return; }
-    if (usf_thunk_call(c, target)) return;
+    if (v && (uint32_t)(v >> 32) == target) return (uint32_t)v == 0x7FFFFFFFu ? NULL : *icache_fn(v);
     long i = find_index(usf_table, usf_table_count, target);
     uint32_t tag = 0;
-    if (i < 0 && usf_table_cryptopp) { i = find_index(usf_table_cryptopp, usf_table_cryptopp_count, target); tag = 0x80000000u; }
-    if (i < 0) { usf_unknown(c, target, "indirect call to an address with no lifted function"); return; }
-    v = (uint64_t)target << 32 | ((uint32_t)i | tag);
+    if (i < 0 && usf_table_mono) { i = find_index(usf_table_mono, usf_table_mono_count, target); tag = 0x80000000u; }
+    v = (uint64_t)target << 32 | (i < 0 ? 0x7FFFFFFFu : ((uint32_t)i | tag));      /* remembers "not lifted" too */
     __atomic_store_n(&icache[h], v, __ATOMIC_RELAXED);
-    (*icache_fn(v))(c);
+    return i < 0 ? NULL : *icache_fn(v);
+}
+
+int usf_is_native(uint32_t target) {
+    if (target >= THUNK_BASE && target < THUNK_BASE + THUNK_SIZE) return 1;
+    return lifted_at(target) != NULL;
+}
+void usf_native_call(CPU *c, uint32_t target) {
+    if (usf_thunk_call(c, target)) return;
+    void (*fn)(CPU *) = lifted_at(target);
+    if (!fn) usf_unknown(c, target, "call to an address inside the thunk page that is no thunk");
+    fn(c);
+}
+
+void usf_icall(CPU *c, uint32_t target) {
+    if (target >= THUNK_BASE && target < THUNK_BASE + THUNK_SIZE && usf_thunk_call(c, target)) return;
+    void (*fn)(CPU *) = lifted_at(target);
+    if (fn) fn(c);
+    else usf_interp(c, target);
 }
 
 /* Calls game code at `addr` with `n` dword arguments, as the game would (pushes the arguments right to left and a
@@ -125,7 +154,12 @@ uint32_t guest_call(CPU *c, uint32_t addr, int conv, int n, ...) {
     for (int i = n - 1; i >= 0; i--) { c->esp -= 4u; W32(c->esp, args[i]); }
     c->esp -= 4u;
     W32(c->esp, THUNK_BASE - 16u);         /* a return address that is never jumped to: the C call returns */
+    uint32_t hle0 = c->in_hle;
+    __atomic_store_n(&c->in_hle, 0, __ATOMIC_SEQ_CST);
+    Thread *th = c->thread;
+    if (__builtin_expect(th && th->stop_req, 0)) thread_park(th);
     usf_icall(c, addr);
+    __atomic_store_n(&c->in_hle, hle0, __ATOMIC_SEQ_CST);
     if (conv == CONV_CDECL) c->esp += 4u * (uint32_t)n;
     if (c->esp != esp0)
         usf_log("guest_call %08x: stack moved by %d bytes (wrong convention?)\n", addr, (int)(c->esp - esp0));
@@ -144,25 +178,19 @@ uint32_t guest_thiscall(CPU *c, uint32_t obj, uint32_t addr, int n, ...) {
     c->esp -= 4u;
     W32(c->esp, THUNK_BASE - 16u);
     c->ecx = obj;
+    uint32_t hle0 = c->in_hle;
+    __atomic_store_n(&c->in_hle, 0, __ATOMIC_SEQ_CST);
     usf_icall(c, addr);
+    __atomic_store_n(&c->in_hle, hle0, __ATOMIC_SEQ_CST);
     c->esp = esp0;
     c->ecx = ecx0;
     return c->eax;
 }
 
+void usf_dump_state(CPU *c, uint32_t eip);
 void usf_unknown(CPU *c, uint32_t at, const char *why) {
     fprintf(stderr, "\nusf: STOP at %08x: %s\n", at, why);
-    if (strstr(why, "no lifted function") && ((at >= 0x00401000u && at < 0x00931000u) || (at >= 0x42901000u && at < 0x42996000u))) {
-        /* inside a code section: feed it back to function discovery */
-        const char *path = getenv("USF_EXTRA_STARTS");
-        FILE *f = fopen(path ? path : "/tmp/usfiv_extra_starts.txt", "a");
-        if (f) { fprintf(f, "%x  indirect target seen by the runtime\n", at); fclose(f); }
-    }
-    fprintf(stderr, "  eax %08x ecx %08x edx %08x ebx %08x\n  esp %08x ebp %08x esi %08x edi %08x\n", c->eax, c->ecx,
-            c->edx, c->ebx, c->esp, c->ebp, c->esi, c->edi);
-    fprintf(stderr, "  stack:");
-    for (int i = 0; i < 8; i++) fprintf(stderr, " %08x", R32(c->esp + 4u * i));
-    fprintf(stderr, "\n");
+    usf_dump_state(c, at);
     fflush(stderr);
     _exit(70);
 }

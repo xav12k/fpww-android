@@ -1,4 +1,4 @@
-/* XInput for the game: physical controllers through SDL3, and the keyboard as a virtual pad on player 1.
+/* XInput for the game: physical controllers through SDL3, and the touch pad (sent as keys) as player 1's pad.
  *
  * What it does: XInputGetState fills XINPUT_STATE from the SDL gamepad of that index; player 1 also gets the
  * keyboard: arrows / WASD = d-pad, U I O = LP MP HP (X, Y, RB), J K L = LK MK HK (A, B, RT), Enter = Start,
@@ -41,16 +41,16 @@ static int16_t axis(SDL_Gamepad *g, SDL_GamepadAxis a, int invert) {
  * a player joined ours, "entered" we entered someone's lobby (steam_matchmaking.c), "battle" the match's input
  * stream began (40 packets on channel 1001 within a second, steam_networking.c). Each instance of the game reads
  * its own USF_INPUT, so two instances can play two different scripts. */
-#include "d3d9/d3d9.h"
-uint32_t usf_frame(void) { return g_dev.frames; }
+uint32_t g_frames;                                            /* frames presented (the renderer counts) */
+uint32_t usf_frame(void) { return g_frames; }
 static struct { char name[16]; uint32_t frame; } events[8];
 static int nevents;
 void usf_input_event(const char *name) {
     for (int i = 0; i < nevents; i++) if (!strcmp(events[i].name, name)) return;   /* the first time counts */
     if (nevents == 8) return;
     snprintf(events[nevents].name, sizeof events[nevents].name, "%s", name);
-    events[nevents++].frame = g_dev.frames;
-    fprintf(stderr, "usf: input event \"%s\" at frame %u\n", name, g_dev.frames);
+    events[nevents++].frame = g_frames;
+    fprintf(stderr, "usf: input event \"%s\" at frame %u\n", name, g_frames);
 }
 int usf_input_event_seen(const char *name) {
     for (int i = 0; i < nevents; i++) if (!strcmp(events[i].name, name)) return 1;
@@ -92,14 +92,14 @@ static uint16_t remote(uint8_t *lt, uint8_t *rt) {
     static int tried, busy;
     static uint32_t since;
     static char cur[32], line[64];
-    const char *path = usf_env("USF_INPUT_CMD");
+    const char *path = getenv("USF_INPUT_CMD");
     if (!path) return 0;
     if (!f && !tried) { tried = 1; f = fopen(path, "r"); if (f) fseek(f, 0, SEEK_END); }
     if (!f) { f = fopen(path, "r"); if (!f) return 0; }
     /* a press: 6 frames down, 6 up, counted in frames (the game polls the pad several times a frame: counting
        polls made a press shorter than a frame, and some menus never saw it) */
     if (busy) {
-        uint32_t d = g_dev.frames - since;
+        uint32_t d = g_frames - since;
         if (d < 12) return d < 6 ? keys_bits(cur, lt, rt) : 0;
         busy = 0;
     }
@@ -109,7 +109,7 @@ static uint16_t remote(uint8_t *lt, uint8_t *rt) {
     if (!strcmp(line, "SHOT")) { usf_shot_request = 1; return 0; }
     snprintf(cur, sizeof cur, "%s", line);
     busy = 1;
-    since = g_dev.frames;
+    since = g_frames;
     return keys_bits(cur, lt, rt);
 }
 static uint16_t keys_bits(const char *k, uint8_t *lt, uint8_t *rt) {
@@ -128,10 +128,10 @@ static uint16_t scripted(uint8_t *lt, uint8_t *rt);
 uint16_t usf_scripted_buttons(void) { uint8_t l = 0, r = 0; return scripted(&l, &r); }
 static uint16_t scripted(uint8_t *lt, uint8_t *rt) {
     uint16_t rb = remote(lt, rt);
-    const char *sc = usf_env("USF_INPUT");
+    const char *sc = getenv("USF_INPUT");
     if (!sc) return rb;
     uint16_t b = rb;
-    uint32_t now = g_dev.frames;
+    uint32_t now = g_frames;
     for (const char *p = sc; *p;) {
         unsigned f1 = 0, f2 = 0, every = 0;
         char keys[32] = {0};
@@ -232,3 +232,10 @@ uint32_t x_XInputGetCapabilities(CPU *c, uint32_t a) {
 }
 
 uint32_t x_XInputSetState(CPU *c, uint32_t a) { (void)c; return ARG(0) <= 3 ? 0 : 1167; }
+uint32_t x_XInputEnable(CPU *c, uint32_t a) { (void)c; (void)a; return 0; }
+uint32_t x_XInputGetBatteryInformation(CPU *c, uint32_t a) {
+    (void)c;
+    if (ARG(0) > 3 || (ARG(0) && !pads[ARG(0)])) return 1167;
+    W8(ARG(2), 1); W8(ARG(2) + 1, 3);                          /* wired, full */
+    return 0;
+}

@@ -20,10 +20,6 @@
 #undef S
 #undef C
 
-uint32_t x_DirectSoundCreate8(CPU *c, uint32_t a) __attribute__((weak));
-uint32_t x_XInputGetBatteryInformation(CPU *c, uint32_t a) __attribute__((weak));
-uint32_t k32_GetProductInfo(CPU *c, uint32_t a) __attribute__((weak));
-
 static const HleImport table[] = {
 #define K(name, n) {"kernel32.dll", #name, n, CONV_STDCALL, k32_##name},
 #define U(name, n) {"user32.dll", #name, n, CONV_STDCALL, u32_##name},
@@ -34,12 +30,6 @@ static const HleImport table[] = {
 #undef U
 #undef S
 #undef C
-    /* imported by ordinal */
-    {"dsound.dll", "#11", 3, CONV_STDCALL, x_DirectSoundCreate8},
-    {"dsound.dll", "#12", 3, CONV_STDCALL, x_DirectSoundCreate8},
-    {"xinput1_3.dll", "#7", 3, CONV_STDCALL, x_XInputGetBatteryInformation},
-    /* not imported, only asked through GetProcAddress (the multiplayer machine test names the Windows edition) */
-    {"kernel32.dll", "GetProductInfo", 5, CONV_STDCALL, k32_GetProductInfo},
     {NULL, NULL, 0, 0, NULL},
 };
 
@@ -56,4 +46,26 @@ const HleImport *hle_find(const char *dll, const char *name) {
         for (const HleImport *t = table; t->dll; t++)
             if (!strcmp(t->name, name)) return t;
     return NULL;
+}
+
+/* ---- which DLLs exist, and GetProcAddress on them ---- */
+HleFn steam_proc(const char *name);                          /* hle_steam.c */
+static int steam_dll(const char *b) {
+    static const char *const n[] = {"csteamworks.dll", "steam_api.dll", "steamclient.dll", "gameoverlayrenderer.dll", NULL};
+    for (int i = 0; n[i]; i++) if (!strcmp(n[i], b)) return 1;
+    return 0;
+}
+int hle_replaces_dll(const char *dll);
+int hle_replaces_dll(const char *dll) { return steam_dll(dll); }   /* ours is used even when the game ships the file */
+int hle_knows_dll(const char *dll);
+int hle_knows_dll(const char *dll) {
+    if (steam_dll(dll)) return 1;
+    for (const HleImport *t = table; t->dll; t++) if (same_dll(t->dll, dll)) return 1;
+    return !strcmp(dll, "ntdll.dll") || !strcmp(dll, "xinput1_4.dll");
+}
+uint32_t hle_proc(const char *dll, const char *name);
+uint32_t hle_proc(const char *dll, const char *name) {
+    if (steam_dll(dll)) return usf_thunk_fn(name, steam_proc(name), 0, CONV_CDECL);
+    const HleImport *t = hle_find(!strcmp(dll, "xinput1_4.dll") ? "xinput1_3.dll" : dll, name);
+    return t && t->fn ? usf_thunk_fn(name, t->fn, t->nargs, t->conv) : 0;
 }

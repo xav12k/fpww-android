@@ -16,10 +16,12 @@ final class Dlc {
         {"1104260", "Stardom"}, {"1191162", "Stardom Part 2"}, {"1191160", "Champion Road Beyond"}, {"1121430", "Entrance Craft"}, {"1120540", "Move Craft"},
         {"1120550", "Parts Craft"}, {"758160", "Takayama Charity"}, {"1191161", "Takayama Charity 2"}, {"3932720", "Takayama Charity 3"}};
 
+    static final String FILE = "appmanifest_564230.acf";
+
     /** the packs' names; null: no list with the game */
-    static List<String> of(String game) {
-        for (String at : new String[] {"", "/..", "/../.."}) {
-            File f = new File(game + at, "appmanifest_564230.acf");
+    static List<String> of(String game, File data) {
+        for (File dir : new File[] {data, new File(game), new File(game, ".."), new File(game, "../..")}) {
+            File f = new File(dir, FILE);
             if (!f.isFile() || f.length() > 1 << 18) continue;
             try {
                 List<String> l = names(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));

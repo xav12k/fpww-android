@@ -8,8 +8,8 @@ An unofficial Android port of the Steam version of Fire Pro Wrestling World (Win
 2. Copy your game folder from the PC to the phone (the one with `FireProWrestlingW.exe` and `FireProWrestlingW_Data`), for example into `Download`.
 3. Open the app: it finds the folder, or choose it under FILES. Press PLAY.
 
-**DLC:** on your PC, Steam keeps a list of what you have installed: `steamapps/appmanifest_564230.acf`. Copy it into the game
-folder too. The app switches on the DLC packs in that list (see them under FILES). A few small packs have no download of their
+**DLC:** on your PC, Steam keeps a list of what you have installed: `steamapps/appmanifest_564230.acf`. Copy it to the
+phone and pick it under FILES, ADD DLC (or put it into the game folder). The app switches on the DLC packs in that list (see them under FILES). A few small packs have no download of their
 own on Steam (Entrance Craft, Move Craft, Parts Craft, the Takayama charity packs), so they may be missing from it.
 
 New versions show up in the app by themselves, with what is new in them.

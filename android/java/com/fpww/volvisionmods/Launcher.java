@@ -152,7 +152,7 @@ public class Launcher extends Activity {
             o.put("type", "");
             o.put("name", gamePath.isEmpty() ? "" : "Fire Pro Wrestling World");
             o.put("path", gamePath);
-            java.util.List<String> dlc = gamePath.isEmpty() ? null : Dlc.of(gamePath);
+            java.util.List<String> dlc = gamePath.isEmpty() ? null : Dlc.of(gamePath, dataDir());
             if (dlc != null) o.put("dlc", new org.json.JSONArray(dlc));
         } catch (Exception ignored) { }
         return o.toString();
@@ -203,6 +203,8 @@ public class Launcher extends Activity {
             if (!access()) { askAccess(); return; }
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER);
         }); }
+        @JavascriptInterface public void addDlc() { ui.post(() -> startActivityForResult(
+                new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_DLC)); }
         @JavascriptInterface public void exportSave() { new Thread(Launcher.this::exportSave).start(); }
         @JavascriptInterface public void importSave() { ui.post(() -> startActivityForResult(
                 new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_SAVE)); }
@@ -230,7 +232,7 @@ public class Launcher extends Activity {
     }
 
     /* ---- files the player picks ---- */
-    private static final int PICK_FOLDER = 11, PICK_SAVE = 12, PICK_DRIVER = 13;
+    private static final int PICK_FOLDER = 11, PICK_SAVE = 12, PICK_DRIVER = 13, PICK_DLC = 14;
     @Override protected void onActivityResult(int what, int result, Intent i) {
         super.onActivityResult(what, result, i);
         Uri u = i == null ? null : i.getData();
@@ -247,6 +249,7 @@ public class Launcher extends Activity {
             prefs.edit().putString("game", gamePath).apply();
             push();
         } else if (what == PICK_SAVE) new Thread(() -> importSave(u)).start();
+        else if (what == PICK_DLC) new Thread(() -> addDlc(u)).start();
         else if (what == PICK_DRIVER) new Thread(() -> {
             String err = Drivers.install(this, u);
             if (err != null) say(err);
@@ -297,6 +300,20 @@ public class Launcher extends Activity {
             }
         } catch (Exception e) { ok = false; }
         js("window.onSaveStatus&&onSaveStatus('import'," + ok + ")");
+    }
+
+    /** Steam's list of the player's downloads, kept with our data */
+    private void addDlc(Uri u) {
+        try (java.io.InputStream in = getContentResolver().openInputStream(u)) {
+            java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            for (int n; (n = in.read(b)) > 0 && o.size() < 1 << 18; ) o.write(b, 0, n);
+            java.util.List<String> l = Dlc.names(new String(o.toByteArray(), StandardCharsets.UTF_8));
+            if (l == null) { say("This is not the Steam file. Pick " + Dlc.FILE); return; }
+            try (FileOutputStream f = new FileOutputStream(new File(dataDir(), Dlc.FILE))) { f.write(o.toByteArray()); }
+            say(l.isEmpty() ? "No DLC in this Steam list" : l.size() + (l.size() == 1 ? " DLC pack added" : " DLC packs added"));
+            push();
+        } catch (Exception e) { say("Could not read the file"); }
     }
 
     private void askAccess() {

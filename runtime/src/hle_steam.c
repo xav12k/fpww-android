@@ -15,7 +15,7 @@
 /* ---- the player's DLC ----
  * Steam writes steamapps/appmanifest_564230.acf on the player's PC: which downloads of the game are installed, and for
  * each DLC's download the DLC's app id ("dlcappid"). The player copies that file along with the game: into the game's
- * folder, next to it, or as it is on the PC (steamapps/common/<game>, the file in steamapps). Its text is
+ * folder, next to it, with the launcher's "Add DLC", or as it is on the PC (steamapps/common/<game>, the file in steamapps). Its text is
  * "key" "value" and "key" { ... }. */
 #define APP 564230u
 static uint32_t owned[64];
@@ -59,10 +59,10 @@ int steam_manifest_dlc(const char *text, uint32_t *ids, int max) {        /* how
     return m;
 }
 static void find_dlc(void) {
-    static const char *const at[] = {"", "/..", "/../.."};
+    static const char *const at[] = {"", "", "/..", "/../.."};   /* our data first: the launcher's "Add DLC" puts it there */
     char p[1200];
-    for (int i = 0; i < 3; i++) {
-        snprintf(p, sizeof p, "%s%s/appmanifest_%u.acf", g_game_dir, at[i], APP);
+    for (int i = 0; i < 4; i++) {
+        snprintf(p, sizeof p, "%s%s/appmanifest_%u.acf", i ? g_game_dir : g_data_dir, at[i], APP);
         FILE *f = fopen(p, "rb");
         if (!f) continue;
         char *b = calloc(1, 1 << 18);

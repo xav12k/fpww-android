@@ -2,7 +2,9 @@
  *
  * What it does: for every instruction form in the table, thousands of random states: the instruction runs natively in
  * 32-bit mode (stub.S) and in the interpreter, on the same memory and registers, and everything is compared: the 8
- * registers, the defined flags, x87 stack, xmm and mm registers and the scratch memory. x86-64 Linux only.
+ * registers, the defined flags, x87 stack, xmm and mm registers and the scratch memory. x86-64 Linux only, but the CPU's
+ * answers can be written to a file (RECORD=<file>) and compared with the interpreter built for another processor
+ * (REPLAY=<file>, same rounds: tools/interptest/arm64.sh).
  * usage: test [rounds per form] [only names containing this]
  */
 #include <math.h>
@@ -44,7 +46,49 @@ void usf_f80_store(uint32_t a, double v);
 #define SCR_SIZE 0x4000u
 #define OPND (SCR + 0x100)
 #define STK (SCR + 0x1800)
+#if defined(__x86_64__)
 extern uint8_t stub_start[], stub_end[], stub_back[];
+#else
+static uint8_t stub_start[1], stub_end[1], stub_back[1];       /* replay only */
+#endif
+
+/* 80-bit x87 numbers without the compiler's long double (it is another format elsewhere) */
+static double f80_get(const uint8_t *p) {
+    uint64_t m; uint16_t se;
+    memcpy(&m, p, 8); memcpy(&se, p + 8, 2);
+    double v;
+    if ((se & 0x7FFF) == 0x7FFF) v = m << 1 ? NAN : INFINITY;
+    else v = ldexp((double)m, (se & 0x7FFF) - 16383 - 63);
+    return se & 0x8000 ? -v : v;
+}
+static void f80_put(uint8_t *p, double v) {
+    uint64_t b, m; uint16_t se;
+    memcpy(&b, &v, 8);
+    se = (uint16_t)(b >> 48 & 0x8000);
+    int e = (int)(b >> 52 & 0x7FF);
+    m = b << 12 >> 1;
+    if (e == 0x7FF) { se |= 0x7FFF; m |= 1ull << 63; }
+    else if (e) { se |= (uint16_t)(e - 1023 + 16383); m |= 1ull << 63; }
+    else if (m) { e = -1022 + 16383; while (!(m >> 63)) { m <<= 1; e--; } se |= (uint16_t)e; }
+    memcpy(p, &m, 8); memcpy(p + 8, &se, 2);
+}
+static FILE *rec, *play;
+/* the CPU's result: 64 bytes of registers and flags, the FXSAVE area, and the words of memory that changed */
+static void xfer(uint8_t *S, const uint8_t *init, uint8_t *nat) {
+    FILE *f = rec ? rec : play;
+    size_t (*io)(void *, size_t, size_t, FILE *) = rec ? (size_t (*)(void *, size_t, size_t, FILE *))fwrite : fread;
+    uint32_t n = 0;
+    if (io(S + 64, 36, 1, f) != 1 || io(S + 1024, 8, 1, f) != 1 || io(S + 1024 + 32, 256, 1, f) != 1) { printf("record file ends\n"); exit(1); }
+    if (rec) {
+        for (uint32_t k = 0; k < SCR_SIZE; k += 4) n += memcmp(init + k, nat + k, 4) != 0;
+        fwrite(&n, 4, 1, f);
+        for (uint32_t k = 0; k < SCR_SIZE; k += 4) if (memcmp(init + k, nat + k, 4)) { fwrite(&k, 4, 1, f); fwrite(nat + k, 4, 1, f); }
+    } else {
+        memcpy(nat, init, SCR_SIZE);
+        if (fread(&n, 4, 1, f) != 1) exit(1);
+        for (uint32_t i = 0, k; i < n; i++) if (fread(&k, 4, 1, f) != 1 || fread(nat + (k & (SCR_SIZE - 1)), 4, 1, f) != 1) exit(1);
+    }
+}
 
 static uint64_t rs = 88172645463325252ull;
 static uint32_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return (uint32_t)(rs >> 16); }
@@ -167,6 +211,11 @@ int main(int argc, char **argv) {
     memcpy((void *)(uintptr_t)STUB, stub_start, (size_t)(stub_end - stub_start));
     uint32_t back = STUB + (uint32_t)(stub_back - stub_start);
     void (*native)(void) = (void (*)(void))(uintptr_t)STUB;
+    if (getenv("RECORD")) rec = fopen(getenv("RECORD"), "wb");
+    if (getenv("REPLAY") && !(play = fopen(getenv("REPLAY"), "rb"))) { printf("cannot open the record file\n"); return 2; }
+#if !defined(__x86_64__)
+    if (!play) { printf("this processor cannot run x86 code: REPLAY=<file> is needed\n"); return 2; }
+#endif
     void usf_interp_thread(CPU *);
     static CPU cpu;
     usf_interp_thread(&cpu);
@@ -215,7 +264,7 @@ int main(int argc, char **argv) {
             for (uint32_t k = 0; k < SCR_SIZE; k += 4) { uint32_t v = (F->fl & F_FP) ? 0 : rint_(); if (F->fl & (F_FP)) { float q = rflt(); memcpy(&v, &q, 4); } memcpy(init + k, &v, 4); }
             if ((F->fl & F_FP) && (rnd() & 1)) for (uint32_t k = 0; k < 64; k += 8) { double d = rdbl(); memcpy(init + 0x100 + k, &d, 8); }
             if (F->fl & F_X87) { uint32_t k = rnd() % 4; if (k < 2) { float q = rflt(); memcpy(init + 0x100, &q, 4); } if (k == 2 || F->b[0] == 0xDC || (F->b[0] == 0xDD && F->reg == 0)) { double d = rdbl(); memcpy(init + 0x100, &d, 8); }
-                                 if (F->b[0] == 0xDB && F->reg == 5) { long double q = rdbl(); memcpy(init + 0x100, &q, 10); } }
+                                 if (F->b[0] == 0xDB && F->reg == 5) f80_put(init + 0x100, rdbl()); }
             if (F->fl & F_STR) {
                 reg[1] = rnd() % 24; reg[6] = SCR + 0x800 + rnd() % 64; reg[7] = SCR + 0x900 + rnd() % 64;
                 if (rnd() & 1) memcpy(init + (reg[7] - SCR) - 100, init + (reg[6] - SCR) - 100, 200 - rnd() % 60);
@@ -270,15 +319,15 @@ int main(int argc, char **argv) {
             uint32_t mx = 0x1F80, mxm = 0xFFFF; memcpy(fx + 24, &mx, 4); memcpy(fx + 28, &mxm, 4);
             for (int k = 0; k < 8; k++) {
                 if (usesmm) { memcpy(fx + 32 + 16 * k, &mm[k], 8); fx[32 + 16 * k + 8] = 0xFF; fx[32 + 16 * k + 9] = 0xFF; }
-                else { long double q = st[k]; memcpy(fx + 32 + 16 * k, &q, 10); }
+                else f80_put(fx + 32 + 16 * k, st[k]);
                 memcpy(fx + 160 + 16 * k, &x[k], 16);
             }
             /* a stack that is not full: loads must not overflow it */
             if (!usesmm) fx[4] = (uint8_t)~(1u << ((top + 7) & 7) | 1u << ((top + 6) & 7));
             uint32_t entry = CODE; uint16_t cs32 = 0x23;
             memcpy(S + 136, &entry, 4); memcpy(S + 140, &cs32, 2);
-            native();
-            memcpy(nat, scr, SCR_SIZE);
+            if (!play) { native(); memcpy(nat, scr, SCR_SIZE); }
+            if (rec || play) xfer(S, init, nat);
             uint32_t nreg[8], nfl;
             memcpy(nreg, S + 64, 32); memcpy(&nfl, S + 96, 4);
             uint8_t *fo = S + 1024;
@@ -336,8 +385,8 @@ int main(int argc, char **argv) {
                     uint8_t tag = fo[4];
                     for (uint32_t k = 0; k < 8 && !why[0]; k++) {
                         if (!(tag >> ((ntop + k) & 7) & 1)) continue;
-                        long double q = 0; memcpy(&q, fo + 32 + 16 * k, 10);
-                        if (!same_d((double)q, res.st[(res.top + k) & 7], F->fl & F_APPROX)) snprintf(why, sizeof why, "st(%u): cpu %.17g interp %.17g", k, (double)q, res.st[(res.top + k) & 7]);
+                        double q = f80_get(fo + 32 + 16 * k);
+                        if (!same_d(q, res.st[(res.top + k) & 7], F->fl & F_APPROX)) snprintf(why, sizeof why, "st(%u): cpu %.17g interp %.17g", k, q, res.st[(res.top + k) & 7]);
                     }
                 } else for (int k = 0; k < 8 && !why[0]; k++) {
                     uint64_t v; memcpy(&v, fo + 32 + 16 * k, 8);
@@ -379,6 +428,7 @@ int main(int argc, char **argv) {
         if (bad) badforms++;
         if (!done) printf("never ran: %s\n", F->name);
     }
+    if (rec) fclose(rec);
     printf("%d forms, %ld instructions compared, %d forms with a difference\n", nforms, total, badforms);
     return badforms != 0;
 }

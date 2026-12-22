@@ -70,6 +70,7 @@ class FuncLifter:
         self.partial = []
         self.uses_esp0 = False
         self.kind = ""
+        self.ordered = False
         self.calls, self.tails = set(), set()      # functions called and jumped to
         self.drops_return = False                  # returns to its caller's caller, or somewhere else (see returns_elsewhere)
 
@@ -198,8 +199,13 @@ class FuncLifter:
                 # only this instruction stops (with its address); the function's other paths stay lifted
                 # (e.g. Crypto++ keeps AES-NI and plain paths in one function and picks one by CPUID)
                 self.partial.append(str(e))
-                stmts = ["/* not lifted: %s */ %s" % (str(e).replace("*/", ""), self.leave(ins.address))]
-                terminal = True
+                why = str(e).replace("*/", "")
+                if self.steppable(ins):
+                    stmts = ["/* not lifted: %s */ %s usf_step(c, %s); %s" % (why, SYNC, hexu(ins.address), LOAD)]
+                    terminal = False
+                else:
+                    stmts = ["/* not lifted: %s */ %s" % (why, self.leave(ins.address))]
+                    terminal = True
             if ins.mnemonic == "call" and ins.operands[0].type == X.X86_OP_IMM and \
                     (ins.operands[0].imm & 0xFFFFFFFF) in self.noreturn:
                 terminal = True
@@ -220,6 +226,7 @@ class FuncLifter:
         elif self.switches_stack(decoded):
             self.kind = "interpreted"
             return "void %s(CPU *c) { usf_interp(c, %s); }   /* switches stacks */\n" % (fname(f.start), hexu(f.start))
+        self.ordered = self.needs_order(decoded)
         name = fname(f.start) + ("_body" if guarded else "")
         head = ["%svoid %s(CPU *c) {" % ("static " if guarded else "", name),
                 "    uint32_t " + ", ".join("%s = c->%s" % (r, r) for r in REGS) + ";",
@@ -232,7 +239,48 @@ class FuncLifter:
         tail = ["}"]
         if guarded:
             tail.append("void %s(CPU *c) { usf_guarded(c, %s); }" % (fname(f.start), name))
-        return "\n".join(head + body + tail) + "\n"
+        text = "\n".join(head + body + tail) + "\n"
+        return '#include "usf/ordered_on.h"\n' + text + '#include "usf/ordered_off.h"\n' if self.ordered else text
+
+    @staticmethod
+    def steppable(ins):
+        """the interpreter knows it and it only goes on to the next instruction: MMX and SSE up to SSE3, a few old ones"""
+        m = ins.mnemonic
+        if m.startswith(("j", "loop", "call", "ret", "int", "l", "v", "aes", "sha", "sys", "iret", "x", "rd")) and not m.startswith("ldmxcsr"):
+            return False
+        code = bytes(ins.bytes)
+        k = 0
+        while code[k] in (0x66, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0x67, 0xF0):
+            k += 1
+        return code[k] == 0x0F and code[k + 1] not in (0x38, 0x3A) and m not in ("ud2", "sysenter", "getsec", "wbinvd", "invd", "cpuid") \
+            or m in ("rcl", "rcr")
+
+    @staticmethod
+    def needs_order(decoded):
+        """lock-free code: atomic instructions, pause, fences, or a loop that only waits for memory to change. Its loads
+        and stores keep x86's order on ARM (runtime/include/usf/ordered_on.h)."""
+        at = {ins.address: k for k, ins in enumerate(decoded)}
+        for k, ins in enumerate(decoded):
+            m = ins.mnemonic
+            if m.startswith("lock ") or m in ("pause", "mfence", "lfence", "sfence") or \
+                    m == "xchg" and any(op.type == X.X86_OP_MEM for op in ins.operands):
+                return True
+            if m in JCC and ins.operands[0].imm & 0xFFFFFFFF in at and ins.address - 48 < (ins.operands[0].imm & 0xFFFFFFFF) <= ins.address:
+                loop = decoded[at[ins.operands[0].imm & 0xFFFFFFFF]:k]
+                written, bases, reads, other = set(), set(), False, False
+                for i in loop:
+                    mem = [op for op in i.operands if op.type == X.X86_OP_MEM]
+                    if i.mnemonic in ("cmp", "test"):
+                        reads = reads or bool(mem)
+                    elif i.mnemonic in ("mov", "movzx") and i.operands[0].type == X.X86_OP_REG and mem:
+                        reads = True
+                        written.add(i.reg_name(i.operands[0].reg))
+                    elif i.mnemonic not in ("nop", "jmp") and i.mnemonic not in JCC:
+                        other = True
+                    bases |= {i.reg_name(r) for op in mem for r in (op.mem.base, op.mem.index) if r}
+                if loop and reads and not other and not written & bases:
+                    return True
+        return False
 
     @staticmethod
     def touches_seh(ins):
@@ -463,7 +511,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     reasons, lifted, failed, chunks = collections.Counter(), 0, [], []
     kinds = collections.Counter()
-    info = {}
+    info, ordered = {}, 0
     cur = []
     for s in todo:
         i = bisect.bisect_right(nexts, s)
@@ -480,6 +528,7 @@ def main():
             fl = FuncLifter(img, md, f, starts, noreturn)
             cur.append(fl.lift())
             lifted += 1
+            ordered += fl.ordered
             info[s] = (fl.kind, fl.calls, fl.tails, fl.drops_return, len(chunks), len(cur) - 1)
             if a.only:
                 print("%08X %s%s" % (s, fl.kind or "plain", ", ends elsewhere" if fl.drops_return else ""))
@@ -537,6 +586,7 @@ def main():
     print("functions: %d, lifted %d (%.2f%%), stubs %d; %d files in %s; %.0f s" % (
         total, lifted, 100.0 * lifted / max(total, 1), len(failed), len(chunks), a.out, time.time() - t0))
     print("kinds: " + ", ".join("%s %d" % k for k in kinds.most_common()))
+    print("with x86's memory order kept: %d" % ordered)
     print("not handled yet (functions):")
     for why, n in reasons.most_common(25):
         print("  %6d  %s" % (n, why))

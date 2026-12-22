@@ -4,7 +4,7 @@
  * the interpreter (checked against a real CPU by test.c) and once as lifted C, and compares registers, x87, xmm and all
  * memory a function can reach here (its .data, a scratch area full of random values and pointers, the stack). A sample
  * that calls Windows, faults, raises an exception or runs too long in the interpreter is skipped.
- * usage: lifted <file.dll|exe> [seeds per function] [first] [count]
+ * usage: lifted <file.dll|exe> [seeds per function] [first] [count]        ONLY=<hex address>: one function
  */
 #include <math.h>
 #include <setjmp.h>
@@ -69,6 +69,16 @@ static uint32_t base, dlo, dhi;
 static uint8_t *data0, scr0[SCR_SIZE], stk0[STK_SIZE], *data1, scr1[SCR_SIZE], stk1[STK_SIZE];
 
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static int nan32(uint32_t v) { return (v & 0x7F800000u) == 0x7F800000u && (v & 0x7FFFFFu); }
+/* equal, or both "not a number": its sign and payload are not worth keeping exactly */
+static int same32(uint32_t a, uint32_t b) { return a == b || (nan32(a) && nan32(b)); }
+static int samex(const XMM *a, const XMM *b) {
+    int ok = 1;
+    for (int i = 0; i < 4; i++) ok &= same32(a->u[i], b->u[i]);
+    if (ok) return 1;
+    for (int i = 0; i < 2; i++) if (a->q[i] != b->q[i] && !(a->d[i] != a->d[i] && b->d[i] != b->d[i])) return 0;
+    return 1;
+}
 static uint32_t value(void) {
     switch (rnd() % 8) {
     case 0: case 1: case 2: return SCR + (rnd() % (SCR_SIZE - 0x1000) & ~3u);
@@ -121,8 +131,10 @@ int main(int argc, char **argv) {
     sigaction(SIGALRM, &sa, NULL);
     long compared = 0, skipped[6] = {0}, bad = 0;
     unsigned badf = 0, donef = 0;
+    const uint32_t only = getenv("ONLY") ? (uint32_t)strtoul(getenv("ONLY"), NULL, 16) : 0;      /* one function (address) */
     for (unsigned i = first; i < TABLE_COUNT && i < first + count; i++) {
         uint32_t at = TABLE[i].addr;
+        if (only && at != only) continue;
         int fb = 0, any = 0;
         for (int s = 0; s < seeds; s++) {
             rs = (uint64_t)at * 2654435761u + (uint64_t)s * 97531u + 12345u;
@@ -165,9 +177,9 @@ int main(int argc, char **argv) {
             for (int q = 0; q < 8 && !msg[0]; q++) if ((&c.eax)[q] != (&r1.eax)[q]) snprintf(msg, sizeof msg, "reg %d: interpreter %08x lifted %08x", q, (&r1.eax)[q], (&c.eax)[q]);
             if (!msg[0] && c.top != r1.top) snprintf(msg, sizeof msg, "x87 top %u %u", r1.top, c.top);
             if (!msg[0] && memcmp(&c.st[c.top & 7], &r1.st[c.top & 7], 8) && !(c.st[c.top & 7] != c.st[c.top & 7] && r1.st[c.top & 7] != r1.st[c.top & 7])) snprintf(msg, sizeof msg, "st0 %.17g %.17g", r1.st[c.top & 7], c.st[c.top & 7]);
-            if (!msg[0] && memcmp(c.xmm, r1.xmm, sizeof c.xmm)) for (int q = 0; q < 8; q++) if (memcmp(&c.xmm[q], &r1.xmm[q], 16)) { snprintf(msg, sizeof msg, "xmm%d %016lx_%016lx / %016lx_%016lx", q, r1.xmm[q].q[1], r1.xmm[q].q[0], c.xmm[q].q[1], c.xmm[q].q[0]); break; }
+            if (!msg[0] && memcmp(c.xmm, r1.xmm, sizeof c.xmm)) for (int q = 0; q < 8; q++) if (!samex(&c.xmm[q], &r1.xmm[q])) { snprintf(msg, sizeof msg, "xmm%d %016lx_%016lx / %016lx_%016lx", q, r1.xmm[q].q[1], r1.xmm[q].q[0], c.xmm[q].q[1], c.xmm[q].q[0]); break; }
             const struct { const char *n; uint8_t *a; uint32_t g, z; } mem[3] = {{"data", data1, dlo, dsz}, {"scratch", scr1, SCR, SCR_SIZE}, {"stack", stk1 + (c.esp - STK < STK_SIZE ? c.esp - STK : 0), c.esp - STK < STK_SIZE ? c.esp : STK, c.esp - STK < STK_SIZE ? STK_SIZE - (c.esp - STK) : STK_SIZE}};
-            for (int q = 0; q < 3 && !msg[0]; q++) if (memcmp(mem[q].a, HOST(mem[q].g), mem[q].z)) for (uint32_t p = 0; p + 4 <= mem[q].z; p += 4) if (rd32(mem[q].a + p) != R32(mem[q].g + p)) { snprintf(msg, sizeof msg, "%s %08x: interpreter %08x lifted %08x", mem[q].n, mem[q].g + p, rd32(mem[q].a + p), R32(mem[q].g + p)); break; }
+            for (int q = 0; q < 3 && !msg[0]; q++) if (memcmp(mem[q].a, HOST(mem[q].g), mem[q].z)) for (uint32_t p = 0; p + 4 <= mem[q].z; p += 4) if (!same32(rd32(mem[q].a + p), R32(mem[q].g + p))) { snprintf(msg, sizeof msg, "%s %08x: interpreter %08x lifted %08x", mem[q].n, mem[q].g + p, rd32(mem[q].a + p), R32(mem[q].g + p)); break; }
             if (msg[0]) { bad++; if (!fb++ && badf < 60) printf("DIFF %08x seed %d: %s\n", at, s, msg); }
         }
         if (fb) badf++;

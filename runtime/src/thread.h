@@ -38,6 +38,8 @@ typedef struct Thread {
     Apc *apcs;                 /* QueueUserAPC, run by alertable waits (under g_wlock) */
     int priority;
     uint32_t stack_lo, stack_hi;
+    void *host_base;           /* the phone's own stack where this thread began to run guest code */
+    uint32_t stash;            /* stopped in translated code: guest address of the copied registers (process.c) */
     struct Thread *next;       /* every live thread */
 } Thread;
 

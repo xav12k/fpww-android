@@ -16,6 +16,7 @@ typedef struct IFrame {
     uint32_t resume;                    /* where to go on after a jump from an inner frame */
     const uint8_t *volatile cur;        /* the instruction being executed (host address), for faults */
     uint32_t native;                    /* lifted code is running under this frame: a fault is not at `cur` */
+    uint32_t stay;                      /* the rest of a lifted function: jumps do not go back to lifted code */
     uint32_t fault_code, fault_addr, fault_write;
     jmp_buf jb;
 } IFrame;

@@ -318,8 +318,11 @@ def emit(ins, o):
         return ["esp -= 4u; W32(esp, fl_eflags(fk, fr, fa, fb) | (c->df << 10));"]
     if m == "popfd":
         return ["fr = R32(esp) & 0x2408D5u; fk = FK(FK_RAW, 4); c->df = (R32(esp) >> 10) & 1u; esp += 4u;"]
-    if m in ("nop", "fnop", "pause", "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "lfence", "mfence",
-             "sfence", "emms"):
+    if m == "pause":
+        return ["USF_PAUSE();"]
+    if m in ("mfence", "lfence", "sfence"):
+        return ["__atomic_thread_fence(%s);" % ("__ATOMIC_SEQ_CST" if m == "mfence" else "__ATOMIC_ACQUIRE" if m == "lfence" else "__ATOMIC_RELEASE")]
+    if m in ("nop", "fnop", "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "emms"):
         return []
     if m in ("int3", "ud2", "hlt"):
         return ["usf_unknown(c, %s, \"%s\");" % (hexu(ins.address), m)]

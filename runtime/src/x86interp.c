@@ -252,13 +252,15 @@ enum { P_66 = 1, P_67 = 2, P_LOCK = 4 };
             if (__atomic_compare_exchange_n(ptr, &o_, n_, 0, SEQ, SEQ)) break; \
         } } while (0)
 
-static __attribute__((noinline)) void run(CPU *c, IFrame *f, uint32_t eip) {
+/* one: a single instruction (usf_step) */
+static inline __attribute__((always_inline)) void run_(CPU *c, IFrame *f, uint32_t eip, const int one) {
     uint32_t *const r = &c->eax;
     uint8_t *const M = usf_mem;
     const uint8_t *p = M + eip;
     uint32_t seg, pf, rep, op, m, reg, rm, ea = 0, t, v;
 
-    for (;;) {
+    for (int done = 0;; done = 1) {
+        if (one && done) return;
         f->cur = p;
         seg = 0;
         pf = 0;
@@ -923,7 +925,9 @@ static __attribute__((noinline)) void run(CPU *c, IFrame *f, uint32_t eip) {
     jump:
         if (UNLIKELY(c->esp > f->entry_esp + 64u)) usf_goto_guest(c, t);
         TRAIL(t);
-        if (UNLIKELY(usf_is_native(t))) {                                    /* a tail call out of the interpreter */
+        /* a tail call out of the interpreter; not from the rest of a lifted function (usf_jump): a loop back to that
+         * function's start would nest one more call each turn */
+        if (UNLIKELY(usf_is_native(t)) && (!f->stay || t >= THUNK_BASE)) {
             v = R32(c->esp);
             f->native = 1;
             usf_native_call(c, t);
@@ -950,8 +954,12 @@ static __attribute__((noinline)) void run(CPU *c, IFrame *f, uint32_t eip) {
     }
 }
 
-static void interp_frame(CPU *c, uint32_t target, uint32_t entry, void (*body)(CPU *)) {
+static __attribute__((noinline)) void run(CPU *c, IFrame *f, uint32_t eip) { run_(c, f, eip, 0); }
+static __attribute__((noinline)) void run_one(CPU *c, IFrame *f, uint32_t eip) { run_(c, f, eip, 1); }
+
+static void interp_frame(CPU *c, uint32_t target, uint32_t entry, void (*body)(CPU *), int stay) {
     IFrame f;
+    f.stay = (uint32_t)stay;
     f.prev = c->interp;
     f.entry_esp = entry;
     f.ret = R32(entry);
@@ -976,13 +984,21 @@ static void interp_frame(CPU *c, uint32_t target, uint32_t entry, void (*body)(C
     c->interp = f.prev;
 }
 
-void usf_interp(CPU *c, uint32_t target) { interp_frame(c, target, c->esp, NULL); }
-void usf_guarded(CPU *c, void (*body)(CPU *)) { interp_frame(c, 0, c->esp, body); }
+void usf_interp(CPU *c, uint32_t target) { interp_frame(c, target, c->esp, NULL, 0); }
+void usf_guarded(CPU *c, void (*body)(CPU *)) { interp_frame(c, 0, c->esp, body, 0); }
+void usf_step(CPU *c, uint32_t at) {
+    IFrame *f = c->interp, none;
+    if (!f) { memset(&none, 0, sizeof none); f = &none; }
+    uint32_t n = f->native;
+    f->native = 0;
+    run_one(c, f, at);
+    f->native = n;
+}
 void usf_jump(CPU *c, uint32_t target, uint32_t esp0) {
     if (c->esp > esp0 && target == R32(esp0)) return;          /* pop ecx; ...; jmp ecx: a return */
     if (c->esp > esp0 + 64u) usf_goto_guest(c, target);        /* leaves this function's frame */
     if (usf_is_native(target)) usf_native_call(c, target);     /* a tail call */
-    else interp_frame(c, target, esp0, NULL);
+    else interp_frame(c, target, esp0, NULL, 1);
 }
 void usf_fild64(CPU *c, uint32_t addr) { fild64(c, addr); }
 void usf_fistp64(CPU *c, uint32_t addr) { fistp64(c, addr); FPOP(); }

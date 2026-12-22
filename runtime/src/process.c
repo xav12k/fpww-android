@@ -102,6 +102,7 @@ CPU *cpu_guest_thread_context(uint32_t stack) {
     t->th = pthread_self();
     thread_list_add(t);
     self_thread = t;
+    t->host_base = __builtin_frame_address(0);
     usf_interp_thread(t->c);
     return t->c;
 }
@@ -140,11 +141,40 @@ void thread_park(Thread *t) {
     while (__atomic_load_n(&t->stop_req, __ATOMIC_SEQ_CST)) nanosleep(&d, NULL);
     t->stopped = 0;
 }
-static void on_stop(int sig) {
+/* The thread stops in the middle of translated code: the game's registers are in the phone's registers and stack frame,
+ * not in CPU, and the garbage collector must see the object pointers among them. All of the phone's registers and the
+ * last 16 KB of its stack are copied, as 32-bit words, to the far end of the guest stack, and GetThreadContext reports
+ * an esp there: the collector then scans the copy and the whole guest stack (conservatively: extra words do no harm). */
+#define STASH_AT 0x2000u
+static void stash_host_state(Thread *t, void *ctx) {
+    ucontext_t *uc = ctx;
+    uint32_t at = t->stack_lo + STASH_AT, *out = (uint32_t *)HOST(at), n = 0;
+    if (t->c->esp < at + 0x8000u) return;                     /* hardly any stack left */
+#if defined(__aarch64__)
+    const uint64_t *reg = (const uint64_t *)uc->uc_mcontext.regs, sp = uc->uc_mcontext.sp;
+    int nreg = 31;
+#else
+    const uint64_t *reg = (const uint64_t *)uc->uc_mcontext.gregs, sp = (uint64_t)uc->uc_mcontext.gregs[REG_RSP] - 128u;
+    int nreg = 16;
+#endif
+    uint64_t base = (uint64_t)(uintptr_t)usf_mem, end = sp + 16384u;
+    if (end > (uint64_t)(uintptr_t)t->host_base) end = (uint64_t)(uintptr_t)t->host_base;
+    for (int i = 0; i < nreg + (int)((end - (sp & ~7ull)) / 8); i++) {
+        uint64_t v = i < nreg ? reg[i] : ((const uint64_t *)(uintptr_t)(sp & ~7ull))[i - nreg];
+        if (v >= base && v < base + (1ull << 32)) out[n++] = (uint32_t)(v - base);     /* a pointer into guest memory */
+        else { out[n++] = (uint32_t)v; if (v >> 32) out[n++] = (uint32_t)(v >> 32); }
+    }
+    t->stash = at;
+}
+static void on_stop(int sig, siginfo_t *si, void *uc) {
     int e = errno;
     Thread *t = self_thread;
-    (void)sig;
-    if (t && t->stop_req && !t->c->in_hle) thread_park(t);
+    (void)sig; (void)si;
+    if (t && t->stop_req && !t->c->in_hle) {
+        stash_host_state(t, uc);
+        thread_park(t);
+        t->stash = 0;
+    }
     errno = e;
 }
 static uint32_t suspend_thread(Thread *t) {
@@ -175,6 +205,7 @@ static uint32_t resume_thread(Thread *t) {
 static void *thread_main(void *p) {
     Thread *t = p;
     self_thread = t;
+    t->host_base = __builtin_frame_address(0);
     usf_interp_thread(t->c);
     pthread_mutex_lock(&g_wlock);
     while (t->suspend) pthread_cond_wait(&t->w.cond, &g_wlock);  /* CREATE_SUSPENDED */
@@ -231,6 +262,7 @@ uint32_t k32_GetThreadContext(CPU *c, uint32_t a) {
         memcpy(HOST(ARG(1) + 0xCC), keep, 512);
     } else ctx_store(t->c, ARG(1), eip);
     W32(ARG(1), want);
+    if (t->stash && t->stopped) W32(ARG(1) + 0xC4, t->stash);  /* Esp: see stash_host_state */
     return 1;
 }
 
@@ -390,8 +422,8 @@ int main(int argc, char **argv) {
     heap_init();
     callsites_init();
     struct sigaction sa = {0};
-    sa.sa_handler = on_stop;
-    sa.sa_flags = SA_RESTART;
+    sa.sa_sigaction = on_stop;
+    sa.sa_flags = SA_RESTART | SA_SIGINFO;
     sigaction(STOP_SIGNAL, &sa, NULL);
 
     Thread *t = thread_new(0x400000u);
@@ -399,6 +431,7 @@ int main(int argc, char **argv) {
     t->th = pthread_self();
     thread_list_add(t);
     self_thread = t;
+    t->host_base = __builtin_frame_address(0);
     CPU *c = t->c;
     usf_interp_thread(c);
     char exe[1200];

@@ -55,21 +55,17 @@ typedef float f32a __attribute__((aligned(1), may_alias));
 typedef double f64a __attribute__((aligned(1), may_alias));
 
 #define HOST(a) (usf_mem + (uint32_t)(a))
-#define R8(a) (*(uint8_t *)HOST(a))
-#define R16(a) (*(u16a *)HOST(a))
-#define R32(a) (*(u32a *)HOST(a))
-#define R64(a) (*(u64a *)HOST(a))
-#define RF32(a) (*(f32a *)HOST(a))
-#define RF64(a) (*(f64a *)HOST(a))
-#define W8(a, v) (*(uint8_t *)HOST(a) = (uint8_t)(v))
-#define W16(a, v) (*(u16a *)HOST(a) = (uint16_t)(v))
-#define W32(a, v) (*(u32a *)HOST(a) = (uint32_t)(v))
-#define W64(a, v) (*(u64a *)HOST(a) = (uint64_t)(v))
-#define WF32(a, v) (*(f32a *)HOST(a) = (float)(v))
-#define WF64(a, v) (*(f64a *)HOST(a) = (double)(v))
+#include "usf/mem.h"
 
 static inline XMM xmm_load(uint32_t a) { XMM x; memcpy(&x, HOST(a), 16); return x; }
 static inline void xmm_store(uint32_t a, XMM x) { memcpy(HOST(a), &x, 16); }
+
+/* pause (a waiting loop's body): on ARM an isb, a short stall that lets the other core get on ("yield" does nothing) */
+#if defined(__aarch64__)
+#define USF_PAUSE() __asm__ volatile("isb" ::: "memory")
+#else
+#define USF_PAUSE() __builtin_ia32_pause()
+#endif
 
 /* Calls that leave lifted code: indirect calls/jumps through the dispatch table, import thunks, and the trap for
  * an address the lifter never saw (reported with the address so it can be added to the function list). */
@@ -82,6 +78,8 @@ void usf_interp(CPU *c, uint32_t target);
  * translate, a jump it could not follow): the rest of the function runs interpreted and returns for it. esp0 is esp at
  * the function's entry, where its return address is. */
 void usf_jump(CPU *c, uint32_t target, uint32_t esp0);
+/* One instruction the lifter has no C for (rare MMX/SSE forms), by the interpreter. */
+void usf_step(CPU *c, uint32_t at);
 /* Runs a lifted function that has exception handlers: if one is taken, the function goes on in the interpreter. */
 void usf_guarded(CPU *c, void (*body)(CPU *));
 /* fild / fistp of 64-bit integers, exact beyond 53 bits when the value is only copied */

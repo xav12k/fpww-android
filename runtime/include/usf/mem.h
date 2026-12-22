@@ -1,0 +1,13 @@
+/* guest memory accesses (no include guard: ordered_off.h brings them back) */
+#define R8(a) (*(uint8_t *)HOST(a))
+#define R16(a) (*(u16a *)HOST(a))
+#define R32(a) (*(u32a *)HOST(a))
+#define R64(a) (*(u64a *)HOST(a))
+#define RF32(a) (*(f32a *)HOST(a))
+#define RF64(a) (*(f64a *)HOST(a))
+#define W8(a, v) (*(uint8_t *)HOST(a) = (uint8_t)(v))
+#define W16(a, v) (*(u16a *)HOST(a) = (uint16_t)(v))
+#define W32(a, v) (*(u32a *)HOST(a) = (uint32_t)(v))
+#define W64(a, v) (*(u64a *)HOST(a) = (uint64_t)(v))
+#define WF32(a, v) (*(f32a *)HOST(a) = (float)(v))
+#define WF64(a, v) (*(f64a *)HOST(a) = (double)(v))

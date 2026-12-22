@@ -329,7 +329,9 @@ static uint32_t create_window(CPU *c, uint32_t a, int wide) {
 #ifdef __ANDROID__
         g_window = SDL_CreateWindow(w->title, (int)scr_w(), (int)scr_h(), SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIDDEN);
 #else
-        g_window = SDL_CreateWindow(w->title, w->w, w->h, (g_headless ? 0 : SDL_WINDOW_VULKAN) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
+        /* no screen at all ("dummy"): no Vulkan either; "offscreen" (tests with a software GPU) draws without showing */
+        const char *drv = SDL_GetCurrentVideoDriver();
+        g_window = SDL_CreateWindow(w->title, w->w, w->h, (drv && !strcmp(drv, "dummy") ? 0 : SDL_WINDOW_VULKAN) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
 #endif
         if (!g_window) hle_fatal("SDL_CreateWindow: %s", SDL_GetError());
     }

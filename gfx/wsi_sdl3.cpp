@@ -82,6 +82,7 @@ namespace dxvk {
   std::string_view DxvkPlatformExts::getName() { return "SDL3 WSI"; }
   DxvkNameSet DxvkPlatformExts::getInstanceExtensions() {
     Uint32 n = 0;
+    if (!SDL_Vulkan_LoadLibrary(nullptr)) throw DxvkError(str::format("SDL3 WSI: ", SDL_GetError()));
     const char* const* e = SDL_Vulkan_GetInstanceExtensions(&n);
     if (!e) throw DxvkError(str::format("SDL3 WSI: ", SDL_GetError()));
     DxvkNameSet names;

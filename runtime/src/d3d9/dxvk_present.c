@@ -146,6 +146,10 @@ void dxb_after_present(void *dev, void *chain) {
 #ifdef __ANDROID__
     if (g_frames == 120) { void gpu_driver_good(void); gpu_driver_good(); }   /* a player's driver draws (gpu_driver.c) */
 #endif
+    { void usf_perf_frame(void); usf_perf_frame(); }
+    double usf_main_cpu(void);
+    const char *usf_jit_report(uint32_t frames);
+    static double m0;
     static struct timespec t0, c0, last;
     static uint32_t f0, d0;
     static double worst;
@@ -170,10 +174,11 @@ void dxb_after_present(void *dev, void *chain) {
         uint32_t nf = g_frames - f0 ? g_frames - f0 : 1;
         double cpu = (double)(ct.tv_sec - c0.tv_sec) * 1e3 + (double)(ct.tv_nsec - c0.tv_nsec) / 1e6;
         double fps = nf * 1000.0 / el;
-        fprintf(stderr, "usf: %.1f fps, %u draws/frame | cpu %.1f ms/f, worst frame %.1f ms | dxvk, copies/frame: "
-                "buffers %llu KB, textures in %llu KB out %llu KB\n", fps, (g_dev.draws - d0) / nf, cpu / nf, worst,
+        fprintf(stderr, "usf: %.1f fps, %u draws/frame | cpu main %.1f draw %.1f ms/f, worst frame %.1f ms | dxvk, copies/frame: "
+                "buffers %llu KB, textures in %llu KB out %llu KB%s\n", fps, (g_dev.draws - d0) / nf, (usf_main_cpu() - m0) / nf, cpu / nf, worst,
                 (unsigned long long)(dxb_copied_buf / nf >> 10), (unsigned long long)(dxb_copied_tex_in / nf >> 10),
-                (unsigned long long)(dxb_copied_tex_out / nf >> 10));
+                (unsigned long long)(dxb_copied_tex_out / nf >> 10), usf_jit_report(nf));
+        m0 = usf_main_cpu();
 #ifdef __ANDROID__
         /* the app's FPS counter and statistics (the design system's PerfLog / FpsStats read this tag from logcat) */
         __android_log_print(ANDROID_LOG_INFO, "UsfPerf", "[perf] %.1f fps (avg %.1f ms, worst %.1f ms; game %.1f, swap 0.0, renderer 0.00 ms)",

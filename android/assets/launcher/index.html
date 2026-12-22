@@ -337,7 +337,7 @@ addEventListener('load',fit); fit(); setTimeout(fit,300); setTimeout(fit,1000); 
 function stageXY(e){ const r=$('s').getBoundingClientRect(); return {x:(e.clientX-r.left)/SCALE, y:(e.clientY-r.top)/SCALE}; }
 
 /* ======================= state ======================= */
-const DEF={preset:'balanced',fps:60,res:'1280x720',fpsMeter:true,volume:100,touch:'auto',vibration:true,tsize:100,topacity:70,fastcode:true,driver:'system'};
+const DEF={preset:'balanced',fps:60,res:'1280x720',fpsMeter:true,volume:100,touch:'auto',vibration:true,tsize:100,topacity:70,fastcode:true,compat:'auto',driver:'system'};
 const PRESETS={fast:{res:'960x540',fps:60},balanced:{res:'1280x720',fps:60}};
 let ST=Object.assign({},DEF,J(LS('fp_settings'),{}),J(call('getSettings'),{}));
 function save(k){ LS('fp_settings',JSON.stringify(ST)); if(k) call('setSetting',k,ST[k]); }
@@ -396,6 +396,7 @@ const PAGES={
    selr('fps','Frame rate limit','',[O(30,'30 fps','Saves battery, the game runs slower'),O(60,'60 fps','The original, recommended')]),
    selr('res','Rendering resolution','',[O('960x540','960 x 540','Fast'),O('1280x720','1280 x 720','Recommended'),O('1600x900','1600 x 900','Sharper, slower'),O('1920x1080','1920 x 1080','Sharpest, needs a fast phone')]),
    tog('fpsMeter','Frame rate counter','show FPS while playing'),
+   selr('compat','GPU compatibility','',[O('auto','Auto','On for the system driver, off for Turnip'),O('on','On','If the picture has broken squares'),O('off','Off','Fastest')]),
    act('clearShaders','Clear shader cache','fixes glitches · first run may stutter','CLEAR',true),
  ]},
  audio:{ic:'bell',t:'AUDIO',d:'Sound',v:3,rows:()=>[

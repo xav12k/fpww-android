@@ -1,0 +1,18 @@
+# Fire Pro Wrestling World (Android): the app sent to the background in the middle of a Present: the window is gone, the
+# swap chain cannot be made again, and the loop asked it for an image (std::out_of_range: the game ended).
+--- a/src/d3d9/d3d9_swapchain.cpp	2026-12-22 12:01:38.081363612 +0530
++++ b/src/d3d9/d3d9_swapchain.cpp	2026-12-22 14:15:45.926878022 +0530
+@@ -891,7 +891,12 @@
+ 
+       while (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR) {
+         RecreateSwapChain(m_vsync);
+-        
++
++        // Port (FPWW, Android): no window (the app left): no swap chain, nothing to acquire from; this frame is not
++        // shown, and Present makes the swap chain again when there is a window
++        if (!m_presenter->hasSwapChain())
++          return;
++
+         info = m_presenter->info();
+         status = m_presenter->acquireNextImage(sync, imageIndex);
+       }

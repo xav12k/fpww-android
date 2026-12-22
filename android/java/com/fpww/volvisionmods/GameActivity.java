@@ -61,10 +61,24 @@ public class GameActivity extends SDLActivity {
             ui.postDelayed(meter, 500);
         }
         WindowManager.LayoutParams w = getWindow().getAttributes();
-        w.preferredRefreshRate = 60f;
+        prefer60Hz(w);
         if (Build.VERSION.SDK_INT >= 28) w.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         getWindow().setAttributes(w);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    /** The panel's mode at this resolution with 60 Hz (from BelmanteGu's USF4 port): its vsync then paces the game, and
+     *  the runtime leaves the frame limiter off (USF_DISPLAY_HZ, dxvk_bridge.c). Without such a mode only the rate is asked. */
+    private void prefer60Hz(WindowManager.LayoutParams w) {
+        w.preferredRefreshRate = 60f;
+        if (Build.VERSION.SDK_INT < 30 || getDisplay() == null) return;
+        android.view.Display.Mode cur = getDisplay().getMode();
+        for (android.view.Display.Mode m : getDisplay().getSupportedModes())
+            if (m.getPhysicalWidth() == cur.getPhysicalWidth() && m.getPhysicalHeight() == cur.getPhysicalHeight() && Math.abs(m.getRefreshRate() - 60f) < 1f) {
+                w.preferredDisplayModeId = m.getModeId();
+                nativeSetenv("USF_DISPLAY_HZ", "60");
+                return;
+            }
     }
 
     private final Runnable meter = new Runnable() {

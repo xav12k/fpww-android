@@ -201,7 +201,18 @@ static uint32_t resume_thread(Thread *t) {
     return prev;
 }
 
+void usf_perf_thread(void);   /* android_perf.c: the fast cores and the frame-time hints (empty off Android) */
+static pthread_t main_thread;
+/* the main thread's processor time so far, in ms (the statistics line: the game's own work) */
+double usf_main_cpu(void);
+double usf_main_cpu(void) {
+    clockid_t id;
+    struct timespec t;
+    if (!main_thread || pthread_getcpuclockid(main_thread, &id) || clock_gettime(id, &t)) return 0;
+    return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
+}
 static void *thread_main(void *p) {
+    usf_perf_thread();
     Thread *t = p;
     self_thread = t;
     t->host_base = __builtin_frame_address(0);
@@ -416,6 +427,8 @@ int main(int argc, char **argv) {
         }
         if (ef) fclose(ef);
     }
+    main_thread = pthread_self();
+    usf_perf_thread();                                       /* the main thread runs the game too */
     if (g_headless) setenv("SDL_AUDIO_DRIVER", "dummy", 1);   /* sound is mixed but not played */
     const char *game = getenv("FPWW_GAME");
     snprintf(g_game_dir, sizeof g_game_dir, "%s", game ? game : (argc > 1 ? argv[1] : "."));

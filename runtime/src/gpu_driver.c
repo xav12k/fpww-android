@@ -233,6 +233,16 @@ void gpu_driver_prepare(void) {
         PFN_vkGetInstanceProcAddr t = open_bundled(gipa);
         if (t) gipa = t;
     }
+    /* The phone's own driver: DXVK's barrier, framebuffer and depth speed-ups off (Adreno 725, driver 512.615: whole
+     * tiles of the picture in wrong places, blocks missing; Turnip draws it right with them on). USF_GPU_COMPAT=0 / 1:
+     * off / on whatever the driver. */
+    const char *compat = getenv("USF_GPU_COMPAT");
+    if (compat ? *compat == '1' : !custom) {
+        setenv("DXVK_FRAG_BARRIERS", "0", 1);
+        setenv("DXVK_FB_CACHE", "0", 1);
+        setenv("DXVK_DS_DETACH", "0", 1);
+        fprintf(stderr, "usf: gpu compatibility on\n");
+    }
     if (!gipa) return;
     /* USF_GPU_TURBO=1 (test): ask the kernel's GPU driver (KGSL) to keep the Adreno at its highest clock, within its
      * thermal limits (libadrenotools; for any driver, the system's or Turnip) */

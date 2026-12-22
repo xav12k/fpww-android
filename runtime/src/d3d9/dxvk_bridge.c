@@ -596,6 +596,9 @@ __attribute__((noinline)) static uint32_t special(CPU *c, uint32_t a, Wrap *w, i
 uint32_t dxb_create9(uint32_t sdk);
 uint32_t dxb_create9(uint32_t sdk) {
     void *d = nat_create9 ? nat_create9(sdk) : NULL;
+#ifdef __ANDROID__
+    { void gpu_boost_start(void); if (d) gpu_boost_start(); }   /* the Adreno's slow state (gpu_boost.c) */
+#endif
     if (d) dxe_probe(d);                                 /* DXT on this GPU? (dxvk_bcemu.c) */
     return d ? dxb_wrap(d, DXB_D3D9) : 0;
 }

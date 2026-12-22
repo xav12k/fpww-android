@@ -61,6 +61,7 @@ static uint8_t prot[1u << 20];                                /* guest page is w
 static uint8_t forgot[1u << 20];                               /* how often a page's blocks were lost to a write */
 #define FORGET_MAX 60                                         /* then its code is interpreted: data beside it changes too often */
 static uint32_t pshift = 12;
+static uint32_t n_enter, n_none, n_top, n_step, n_forget;     /* counts for usf_jit_report */
 static uint8_t hot[1u << 18];
 static uint32_t bad[4096];                                    /* addresses that cannot be translated */
 static int lock_;
@@ -572,13 +573,14 @@ static void xout(uint8_t dirty, int top) {
 static void xflush(void) { xout(xdirty, xtop); xdirty = 0; }
 static void xprec(int d) { if (xround) { E(0x1E624000u | (u32)d << 5 | (u32)d); E(0x1E22C000u | (u32)d << 5 | (u32)d); } }
 
+static void stepped(CPU *c, uint32_t at);
 static void do_step(const I *x) {
     int fp = x->op >= 0xD8 && x->op <= 0xDF;
     xflush();
     regs_out();
     E(0xAA0003E0u | 27u << 16);                               /* mov x0, x27 */
     mov_i(1, x->at);
-    call_c((void *)usf_step);
+    call_c((void *)stepped);
     regs_in();
     hp_ok = 0;
     nz = N_NONE;
@@ -857,7 +859,7 @@ static void do_div(const I *x) {                              /* edx:eax / r/m32
     regs_out();
     E(0xAA0003E0u | 27u << 16);
     mov_i(1, x->at);
-    call_c((void *)usf_step);
+    call_c((void *)stepped);
     regs_in();
     b_to(done, o);
     hp_ok = 0;
@@ -1151,7 +1153,7 @@ int usf_jit_write_fault(void *host) {
     u32 pg = (u32)(h - usf_mem) >> pshift;
     lk();
     int hit = prot[pg];
-    if (hit) { forget_page(pg, 1); if (forgot[pg] < 255) forgot[pg]++; }
+    if (hit) { n_forget++; forget_page(pg, 1); if (forgot[pg] < 255) forgot[pg]++; }
     ul();
     return hit;
 }
@@ -1275,6 +1277,35 @@ __asm__(
     "orr x0,x0,x1,lsl #32\nmov x1,x2\nldp x29,x30,[sp],#176\nret\n"
     ".globl usf_jit_exit_tmpl_end\n.hidden usf_jit_exit_tmpl_end\nusf_jit_exit_tmpl_end:\n");
 
+/* how often translated code leaves for C, since the last report (rough: not locked). USF_JIT_STATS=1: which
+ * instructions the interpreter does for it, every 20 reports */
+const char *usf_jit_report(uint32_t frames);
+static uint32_t *step_n;                                      /* by opcode: 0..255, 256 + second byte of 0F; times the reg field */
+static void stepped(CPU *c, uint32_t at) {
+    n_step++;
+    if (step_n) {
+        I x;
+        if (decode(at, &x)) step_n[((x.op == 0x0F ? 256u + x.op2 : x.op) * 9 + (x.mod == 3 ? x.reg : 8)) * 4 + (x.pf & 7 ? (x.pf & P66 ? 1 : x.pf & PF2 ? 2 : 3) : 0)]++;
+    }
+    usf_step(c, at);
+}
+const char *usf_jit_report(uint32_t frames) {
+    static char b[200];
+    static uint32_t e0, n0, t0, s0, f0, calls;
+    if (!usf_jit_on) return "";
+    if (!frames) frames = 1;
+    snprintf(b, sizeof b, " | C# code: %u blocks, per frame %u entries, %u untranslated, %u x87, %u steps, %u pages lost", nblocks,
+             (n_enter - e0) / frames, (n_none - n0) / frames, (n_top - t0) / frames, (n_step - s0) / frames, (n_forget - f0) / frames);
+    e0 = n_enter; n0 = n_none; t0 = n_top; s0 = n_step; f0 = n_forget;
+    if (step_n && ++calls % 20 == 0)
+        for (int k = 0; k < 24; k++) {
+            uint32_t m = 0;
+            for (uint32_t i = 1; i < 512 * 9 * 4; i++) if (step_n[i] > step_n[m]) m = i;
+            if (step_n[m]) fprintf(stderr, "usf: steps: %s%02x /%u%s prefix %u: %u\n", m / 36 > 255 ? "0f " : "", m / 36 & 255, m / 4 % 9, m / 4 % 9 == 8 ? " (memory)" : "", m % 4, step_n[m]);
+            step_n[m] = 0;
+        }
+    return b;
+}
 uint32_t usf_jit_go(CPU *c, IFrame *f, uint32_t eip, uint32_t *kind) {
     uint32_t *site = NULL;
     for (;;) {
@@ -1293,13 +1324,15 @@ uint32_t usf_jit_go(CPU *c, IFrame *f, uint32_t eip, uint32_t *kind) {
         }
         if (b) jc_put(b);
         ul();
-        if (!b) { *kind = JX_NEXT; return eip; }
+        if (!b) { n_none++; *kind = JX_NEXT; return eip; }
+        n_enter++;
         JitExit x = usf_jit_enter(c, b->code, usf_mem, usf_jc);
         eip = (uint32_t)x.a;
         uint32_t k = (uint32_t)(x.a >> 32);
         site = NULL;
         if (k == JX_LINK) { site = (uint32_t *)(uintptr_t)x.b; continue; }
-        if (k == JX_TOP) {                                    /* made for another x87 state: once in a while make it anew */
+        if (k == JX_TOP) {
+            n_top++;                                    /* made for another x87 state: once in a while make it anew */
             lk();
             b = find(eip);
             if (b && ++b->misses >= 4) kill_block(b);
@@ -1349,6 +1382,7 @@ void usf_jit_init(void) {
     if (e && !strcmp(e, "0")) return;
     if (getenv("USF_JIT_HOT")) threshold = (uint32_t)atoi(getenv("USF_JIT_HOT"));
     usf_jit_eager = !threshold;
+    if (getenv("USF_JIT_STATS")) step_n = calloc(512 * 9 * 4, sizeof *step_n);
     long ps = sysconf(_SC_PAGESIZE);
     while ((1l << pshift) < ps) pshift++;
     uint8_t *m = mmap(NULL, JC_BYTES + CODE_BYTES, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -1364,5 +1398,9 @@ void usf_jit_init(void) {
     cend = (uint32_t *)(m + JC_BYTES + CODE_BYTES);
     usf_jit_on = 1;
 }
+#else
+#include <stdint.h>
+const char *usf_jit_report(uint32_t frames);
+const char *usf_jit_report(uint32_t frames) { (void)frames; return ""; }
 #endif
 typedef int usf_jit_arm64_unused;

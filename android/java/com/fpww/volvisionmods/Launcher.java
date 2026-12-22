@@ -148,7 +148,7 @@ public class Launcher extends Activity {
     private String version() { try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return "?"; } }
 
     /** the settings the page may change: its names, and what is kept */
-    private static final String[] SETTINGS = {"preset", "fps", "res", "fpsMeter", "volume", "touch", "vibration", "tsize", "topacity", "fastcode"};
+    private static final String[] SETTINGS = {"preset", "fps", "res", "fpsMeter", "volume", "touch", "vibration", "tsize", "topacity", "fastcode", "compat"};
     static int number(SharedPreferences p, String k, int def) { try { return Integer.parseInt(p.getString("s_" + k, "")); } catch (NumberFormatException e) { return def; } }
     static boolean on(SharedPreferences p, String k, boolean def) { return Boolean.parseBoolean(p.getString("s_" + k, String.valueOf(def))); }
 
@@ -299,6 +299,8 @@ public class Launcher extends Activity {
         try (FileWriter w = new FileWriter(env)) {
             w.write("# written by the launcher at each start; your own lines go into env_user.txt\n");
             w.write("USF_SCREEN=" + res + "\nUSF_FPS=" + number(prefs, "fps", 60) + "\nUSF_VOLUME=" + number(prefs, "volume", 100) + "\n");
+            String compat = prefs.getString("s_compat", "auto");
+            if (!compat.equals("auto")) w.write("USF_GPU_COMPAT=" + (compat.equals("on") ? 1 : 0) + "\n");
             if (!on(prefs, "fastcode", true)) w.write("USF_JIT=0\n");
         } catch (IOException e) { say("Cannot write the settings: " + e.getMessage()); return; }
         startActivity(new Intent(this, GameActivity.class).putExtra("game", gamePath).putExtra("data", dataDir().getAbsolutePath()));

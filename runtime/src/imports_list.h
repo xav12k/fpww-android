@@ -151,7 +151,7 @@ S("oleaut32.dll", VariantClear, 1) S("oleaut32.dll", VariantInit, 1)
 
 S("shell32.dll", CommandLineToArgvW, 2) S("shell32.dll", SHCreateDirectoryExA, 3) S("shell32.dll", ShellExecuteExW, 1)
 S("shell32.dll", ShellExecuteW, 6) S("shell32.dll", SHFileOperationW, 1) S("shell32.dll", SHGetFolderPathA, 5)
-S("shell32.dll", SHGetFolderPathW, 5) S("shell32.dll", SHGetKnownFolderPath, 4)
+S("shell32.dll", SHGetFolderPathW, 5) S("shell32.dll", SHGetKnownFolderPath, 4) S("shell32.dll", DllGetVersion, 1)
 S("shlwapi.dll", PathCanonicalizeW, 2) S("shlwapi.dll", PathFileExistsW, 1) S("shlwapi.dll", SHDeleteKeyW, 2)
 S("version.dll", GetFileVersionInfoA, 4) S("version.dll", GetFileVersionInfoSizeA, 2) S("version.dll", GetFileVersionInfoSizeW, 2)
 S("version.dll", GetFileVersionInfoW, 4) S("version.dll", VerQueryValueA, 4) S("version.dll", VerQueryValueW, 4)

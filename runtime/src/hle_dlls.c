@@ -66,6 +66,13 @@ CONST_(SafeArrayPutElement, 0x80070057u)
 CONST_(SafeArrayPtrOfIndex, 0x80070057u)
 
 /* ---- shell32, shlwapi ---- */
+uint32_t x_DllGetVersion(CPU *c, uint32_t a) {                /* shell32 of Windows 7 */
+    (void)c;
+    uint32_t p = ARG(0), n = R32(p);
+    W32(p + 4, 6); W32(p + 8, 1); W32(p + 12, 7601); W32(p + 16, 2);
+    if (n >= 32) { W32(p + 20, 0); W64(p + 24, 0x0006000100001DB1ull); }
+    return 0;
+}
 uint32_t x_CommandLineToArgvW(CPU *c, uint32_t a) {
     (void)c;
     uint32_t s = ARG(0), n = (uint32_t)wlen(s), max = n / 2 + 2, p = gcalloc(4 * (max + 1) + 2 * (n + max + 2)), o = p + 4 * (max + 1), argc = 0;

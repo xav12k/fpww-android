@@ -12,11 +12,11 @@
 #include "hle.h"
 
 static SDL_Gamepad *pads[4];
-static struct { volatile int buttons, lt, rt, lx, ly, present; } usf_touch;
-void usf_touch_pad(int buttons, int lt, int rt, int lx, int ly, int present);
-void usf_touch_pad(int buttons, int lt, int rt, int lx, int ly, int present) {
+static struct { volatile int buttons, lt, rt, lx, ly, rx, ry, present; } usf_touch;
+void usf_touch_pad(int buttons, int lt, int rt, int lx, int ly, int rx, int ry, int present);
+void usf_touch_pad(int buttons, int lt, int rt, int lx, int ly, int rx, int ry, int present) {
     usf_touch.buttons = buttons; usf_touch.lt = lt; usf_touch.rt = rt;
-    usf_touch.lx = lx; usf_touch.ly = ly;
+    usf_touch.lx = lx; usf_touch.ly = ly; usf_touch.rx = rx; usf_touch.ry = ry;
     usf_touch.present = present;
 }
 static uint32_t packet;
@@ -112,7 +112,7 @@ static uint16_t remote(uint8_t *lt, uint8_t *rt) {
     clearerr(f);
     if (!fgets(line, sizeof line, f)) return 0;
     line[strcspn(line, "\r\n")] = 0;
-    if (!strcmp(line, "SHOT")) { usf_shot_request = 1; return 0; }
+    if (!strcmp(line, "SHOT")) { usf_shot_request = getenv("USF_DRAW_SHOTS") ? 3 : 1; return 0; }
     snprintf(cur, sizeof cur, "%s", line);
     busy = 1;
     since = g_frames;
@@ -203,6 +203,7 @@ uint32_t x_XInputGetState(CPU *c, uint32_t a) {
         if (usf_touch.lt > lt) lt = (uint8_t)usf_touch.lt;
         if (usf_touch.rt > rt) rt = (uint8_t)usf_touch.rt;
         if (usf_touch.lx | usf_touch.ly) { lx = (int16_t)usf_touch.lx; ly = (int16_t)usf_touch.ly; }
+        if (usf_touch.rx | usf_touch.ry) { rx = (int16_t)usf_touch.rx; ry = (int16_t)usf_touch.ry; }
         b |= scripted(&lt, &rt);
         connected = connected || usf_touch.present || getenv("USF_INPUT") || getenv("USF_INPUT_CMD");
     }

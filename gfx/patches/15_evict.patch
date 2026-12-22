@@ -1,0 +1,154 @@
+# Fire Pro Wrestling World (Android): a managed texture kept a copy in system memory for its whole life, a second copy of
+# every texture (800 MB in a match with 8 wrestlers). The copy now goes when the texture was not locked for 12 frames and
+# the GPU has the data; a later lock reads it back from the GPU. A texture locked in 4 or more different frames keeps
+# its copy. DXVK_KEEP_COPIES=1: as before.
+--- a/src/d3d9/d3d9_common_texture.cpp	2026-12-22 10:43:30.868016273 +0530
++++ b/src/d3d9/d3d9_common_texture.cpp	2026-12-22 12:01:38.077764610 +0530
+@@ -72,6 +72,9 @@
+ 
+ 
+   D3D9CommonTexture::~D3D9CommonTexture() {
++    if (m_copyListed)
++      m_device->UnlistManagedTexture(this);
++
+     if (m_size != 0)
+       m_device->ChangeReportedMemory(m_size);
+   }
+--- a/src/d3d9/d3d9_common_texture.h	2026-12-22 10:43:30.518946127 +0530
++++ b/src/d3d9/d3d9_common_texture.h	2026-12-22 12:01:38.077568361 +0530
+@@ -324,6 +324,11 @@
+ 
+     void MarkAllWrittenByGPU() { m_wasWrittenByGPU.setAll(); }
+ 
++    // Port (FPWW, Android): managed textures give their copy in system memory back (D3D9DeviceEx::EvictManagedTextures)
++    bool     m_copyListed  = false;   // in the device's list of textures that have one
++    uint32_t m_copyFrame   = 0;       // the last frame it was locked in
++    uint32_t m_copyFrames  = 0;       // how many different frames that were
++
+     void SetReadOnlyLocked(UINT Subresource, bool readOnly) { return m_readOnly.set(Subresource, readOnly); }
+ 
+     bool GetReadOnlyLocked(UINT Subresource) const { return m_readOnly.get(Subresource); }
+--- a/src/d3d9/d3d9_device.cpp	2026-12-22 10:43:30.928401631 +0530
++++ b/src/d3d9/d3d9_device.cpp	2026-12-22 12:01:46.840224370 +0530
+@@ -1,4 +1,3 @@
+-#include <cstdlib>
+ #include "d3d9_device.h"
+ 
+ #include "d3d9_interface.h"
+@@ -4186,6 +4185,9 @@
+     const bool managed   = IsPoolManaged(desc.Pool);
+     const bool scratch   = desc.Pool == D3DPOOL_SCRATCH;
+ 
++    if (managed)
++      ListManagedTexture(pResource);
++
+     bool fullResource = pBox == nullptr;
+     if (unlikely(!fullResource)) {
+       VkOffset3D lockOffset;
+@@ -4239,7 +4241,7 @@
+         ctx->invalidateBuffer(cImageBuffer, cBufferSlice);
+       });
+     }
+-    else if ((managed && !m_d3d9Options.evictManagedOnUnlock) || scratch || systemmem) {
++    else if ((managed && !m_d3d9Options.evictManagedOnUnlock && !wasWrittenByGPU) || scratch || systemmem) {
+       // Managed and scratch resources
+       // are meant to be able to provide readback without waiting.
+       // We always keep a copy of them in system memory for this reason.
+@@ -5286,6 +5288,59 @@
+   }
+ 
+ 
++  void D3D9DeviceEx::ListManagedTexture(D3D9CommonTexture* pResource) {
++    static const bool off = std::getenv("DXVK_KEEP_COPIES") != nullptr;
++    if (off || pResource->GetFormatMapping().ConversionFormatInfo.FormatType != D3D9ConversionFormat_None)
++      return;
++    std::lock_guard<dxvk::mutex> lock(m_copyMutex);
++    if (pResource->m_copyFrame != m_copyNow) {
++      pResource->m_copyFrame = m_copyNow;
++      pResource->m_copyFrames++;
++    }
++    if (!pResource->m_copyListed) {
++      pResource->m_copyListed = true;
++      m_copyList.push_back(pResource);
++    }
++  }
++
++
++  void D3D9DeviceEx::UnlistManagedTexture(D3D9CommonTexture* pResource) {
++    std::lock_guard<dxvk::mutex> lock(m_copyMutex);
++    auto it = std::find(m_copyList.begin(), m_copyList.end(), pResource);
++    if (it != m_copyList.end()) {
++      *it = m_copyList.back();
++      m_copyList.pop_back();
++    }
++  }
++
++
++  void D3D9DeviceEx::EvictManagedTextures() {
++    std::lock_guard<dxvk::mutex> lock(m_copyMutex);
++    m_copyNow++;
++    uint32_t uploads = 24;                     // textures no draw used yet: a few per frame
++    for (size_t i = 0; i < m_copyList.size(); ) {
++      D3D9CommonTexture* tex = m_copyList[i];
++      if (m_copyNow - tex->m_copyFrame < 12 || tex->IsAnySubresourceLocked()) { i++; continue; }
++      if (tex->m_copyFrames < 4) {
++        if (tex->GetMapMode() == D3D9_COMMON_TEXTURE_MAP_MODE_BACKED) {
++          if (tex->NeedsAnyUpload()) {
++            if (!uploads) { i++; continue; }
++            uploads--;
++            UploadManagedTexture(tex);
++          }
++          for (uint32_t s = 0; s < tex->CountSubresources(); s++) {
++            if (tex->GetBuffer(s) != nullptr)
++              tex->DestroyBufferSubresource(s);
++          }
++        }
++      }
++      tex->m_copyListed = false;
++      m_copyList[i] = m_copyList.back();
++      m_copyList.pop_back();
++    }
++  }
++
++
+   void D3D9DeviceEx::UploadManagedTextures(uint32_t mask) {
+     if (!config::ManagedUploadTrackingEnabled)
+       return;
+--- a/src/d3d9/d3d9_device.h	2026-12-22 10:43:30.932457808 +0530
++++ b/src/d3d9/d3d9_device.h	2026-12-22 12:01:38.079876752 +0530
+@@ -750,6 +750,14 @@
+ 
+     void UploadManagedTexture(D3D9CommonTexture* pResource);
+ 
++    /* Port (FPWW, Android): a managed texture had a copy in system memory for its whole life (a second copy of every
++     * texture: 800 MB in a match with 8 wrestlers). Now the copy goes once the texture was not locked for some frames
++     * and the GPU has the data; a later lock reads it back. Textures locked again and again keep theirs.
++     * DXVK_KEEP_COPIES=1: as before. */
++    void ListManagedTexture(D3D9CommonTexture* pResource);
++    void UnlistManagedTexture(D3D9CommonTexture* pResource);
++    void EvictManagedTextures();
++
+     void UploadManagedTextures(uint32_t mask);
+ 
+     void GenerateTextureMips(uint32_t mask);
+@@ -868,6 +876,10 @@
+ 
+     void BindIndices();
+ 
++    dxvk::mutex                     m_copyMutex;
++    std::vector<D3D9CommonTexture*> m_copyList;
++    uint32_t                        m_copyNow = 1;
++
+     D3D9DeviceLock LockDevice() {
+       return m_multithread.AcquireLock();
+     }
+--- a/src/d3d9/d3d9_swapchain.cpp	2026-12-22 10:43:31.010100429 +0530
++++ b/src/d3d9/d3d9_swapchain.cpp	2026-12-22 12:01:38.081363612 +0530
+@@ -328,6 +328,7 @@
+         return D3D_OK;
+ 
+       PresentImage(presentInterval);
++      m_parent->EvictManagedTextures();
+       return D3D_OK;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());

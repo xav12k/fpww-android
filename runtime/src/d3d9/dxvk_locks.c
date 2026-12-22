@@ -1,5 +1,5 @@
 /* The DXVK bridge's locks (see dxvk_bridge.h): the game writes into a guest copy, Unlock puts it into DXVK's memory.
- * Texture levels keep their copy; small render targets the CPU reads are read back three frames late; large dynamic
+ * A texture level's copy is freed at Unlock unless the level is locked again and again; small render targets the CPU reads are read back three frames late; large dynamic
  * buffers rotate through a ring of DXVK buffers; dynamic buffers are written back lazily, each draw copying only the
  * vertices and indices it reads. From the Sonic & All-Stars Racing Transformed PC port (dxvk_bridge.c there).
  * What it does not do: keep DXVK's memory and the guest copy in step outside Lock / Unlock and the draws.
@@ -41,7 +41,7 @@ static void lockstat(int type, uint32_t a, uint32_t b, uint32_t usage, uint32_t 
 static int block_format(uint32_t f) { return f == 0x31545844u || f == 0x32545844u || f == 0x33545844u || f == 0x34545844u || f == 0x35545844u || f == 0x31495441u || f == 0x32495441u; }
 static void lock_push(Wrap *w, uint32_t key, uint32_t guest, uint32_t size, void *host) {
     Lock *l = malloc(sizeof *l);
-    *l = (Lock){key, guest, size, host, w->locks};
+    *l = (Lock){.key = key, .guest = guest, .size = size, .host = host, .next = w->locks};
     w->locks = l;
 }
 static Lock *lock_pop(Wrap *w, uint32_t key) {
@@ -51,10 +51,13 @@ static Lock *lock_pop(Wrap *w, uint32_t key) {
 }
 /* a rectangle lock (texture level, cube face level, surface): desc = D3DSURFACE_DESC of what is locked */
 /* A rectangle lock (texture level, cube face level, surface); desc = D3DSURFACE_DESC of what is locked.
- * Each level keeps a guest copy for the texture's life. DXVK's level is locked whole; the game gets the copy (at its
- * rectangle) and Unlock writes the rectangle's rows back. The copy is refreshed from DXVK only when the GPU may have
- * written the level since (render targets and depth surfaces always; any texture after a device-side copy into one,
- * dxb_gpu_epoch): a movie frame or a dynamic texture the CPU fills each frame is copied once per frame, not twice. */
+ * Each level has a guest copy. DXVK's level is locked whole; the game gets the copy (at its rectangle) and Unlock
+ * writes the rectangle's rows back. A level locked in KEEP_FRAMES different frames keeps its copy, which is then
+ * refreshed from DXVK only when the GPU may have written the level since (render targets and depth surfaces always; any
+ * texture after a device-side copy into one, dxb_gpu_epoch): a movie frame or a dynamic texture the CPU fills each
+ * frame is copied once per frame, not twice. Other copies are freed at Unlock: a game's textures are filled once, and
+ * their copies were a third of all its memory. */
+#define KEEP_FRAMES 4
 uint32_t dxb_lock_rect(Wrap *w, int slot, uint64_t face, uint64_t level, uint32_t g_lr, uint32_t g_rect,
                           uint32_t flags, const uint32_t *desc, uint32_t key) {
     struct { int32_t pitch; int32_t pad; uint8_t *bits; } lr = {0};
@@ -83,12 +86,15 @@ uint32_t dxb_lock_rect(Wrap *w, int slot, uint64_t face, uint64_t level, uint32_
         ts->size = full;
         ts->epoch = 0;
     }
+    if (!ts->frames || ts->frame != g_frames) { ts->frame = g_frames; ts->frames++; }
     int gpu_written = (desc[2] & 3u) != 0;                 /* D3DUSAGE_RENDERTARGET / DEPTHSTENCIL */
     if (!(flags & LOCK_DISCARD) && !w->bcfmt && (ts->epoch != dxb_gpu_epoch || gpu_written)) { memcpy(HOST(ts->guest), lr.bits, full); dxb_copied_tex_in += full; }
     ts->epoch = dxb_gpu_epoch;
-    uint32_t y0 = 0, y1 = rows, xoff = 0;
+    uint32_t y0 = 0, y1 = rows, xoff = 0, bx = 0, bw = desc[6];         /* bx, bw: the blocks' columns, in pixels */
     if (g_rect) {
-        uint32_t left = R32(g_rect), top = R32(g_rect + 4), bottom = R32(g_rect + 12);
+        uint32_t left = R32(g_rect), top = R32(g_rect + 4), right = R32(g_rect + 8), bottom = R32(g_rect + 12);
+        bx = left & ~3u;
+        bw = (right > desc[6] ? desc[6] : right) - bx;
         y0 = blk ? top / 4 : top;
         y1 = blk ? (bottom + 3) / 4 : bottom;
         if (y1 > rows) y1 = rows;
@@ -96,10 +102,13 @@ uint32_t dxb_lock_rect(Wrap *w, int slot, uint64_t face, uint64_t level, uint32_
     }
     lock_push(w, key | 0x20000000u | (flags & LOCK_READONLY ? 0x80000000u : 0), ts->guest + y0 * pitch,
               (y1 > y0 ? y1 - y0 : 0) * pitch, lr.bits + (size_t)y0 * (w->bcfmt ? 4u / dxe_rows_per_pitch() * (uint32_t)lr.pitch : pitch));
-    if (w->bcfmt) {
+    w->locks->ts = ts;
+    if (w->bcfmt) {                                      /* only the rectangle's blocks: the rest of the copy is not known */
         Lock *l = w->locks;
         l->bc = desc[0]; l->gp = pitch; l->np = (uint32_t)lr.pitch;
-        l->w = desc[6]; l->h = desc[7] > y0 * 4 ? desc[7] - y0 * 4 : 0;
+        l->w = bw; l->h = desc[7] > y0 * 4 ? desc[7] - y0 * 4 : 0;
+        l->guest += xoff;
+        l->host = (uint8_t *)l->host + (size_t)bx * 4;    /* 4 bytes a pixel (RGBA8), 16 a block (ETC2: 4 pixels) */
     }
     W32(g_lr, pitch);
     W32(g_lr + 4, ts->guest + y0 * pitch + xoff);
@@ -150,7 +159,8 @@ uint32_t dxb_unlock(Wrap *w, int slot, uint32_t key, uint64_t a1, uint64_t a2) {
         if (l->bc && !(l->key & 0x80000000u))             /* emulated DXT: decoded into DXVK's RGBA8 level */
             dxe_decode(l->bc, HOST(l->guest), l->gp, l->gp ? l->size / l->gp : 0, l->host, l->np, l->w, l->h);
         else if (!(l->key & 0x80000000u)) { memcpy(l->host, HOST(l->guest), l->size); dxb_copied_tex_out += l->size; }
-        if (!(l->key & 0x20000000u)) gfree(l->guest);       /* (texture levels keep their copy) */
+        if (!(l->key & 0x20000000u)) gfree(l->guest);
+        else if (l->ts && l->ts->frames < KEEP_FRAMES) { gfree(l->ts->guest); l->ts->guest = 0; }
         free(l);
     }
     return (uint32_t)dxb_method(w->nat, slot)(w->nat, a1, a2, 0, 0, 0, 0, 0, 0, 0, 0, 0);

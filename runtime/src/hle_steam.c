@@ -23,6 +23,7 @@ static int is_owned_dlc(uint32_t app) {
 static uint32_t yes(CPU *c, uint32_t a) { (void)a; c->edx = 0; return 1; }
 static uint32_t no(CPU *c, uint32_t a) { (void)a; c->edx = 0; return 0; }
 static uint32_t dlc(CPU *c, uint32_t a) { c->edx = 0; return (uint32_t)is_owned_dlc(ARG(0)); }
+static uint32_t dlc_flat(CPU *c, uint32_t a) { c->edx = 0; return (uint32_t)is_owned_dlc(ARG(1)); }   /* (the interface comes first) */
 static uint32_t steam_id(CPU *c, uint32_t a) { (void)a; c->edx = 0x01100001u; return 1; }        /* individual account 1 */
 static uint32_t app_id(CPU *c, uint32_t a) { (void)a; c->edx = 0; return 564230u; }              /* Fire Pro Wrestling World */
 static uint32_t text(const char *s) {
@@ -36,16 +37,33 @@ static uint32_t text(const char *s) {
 static uint32_t persona(CPU *c, uint32_t a) { (void)c; (void)a; return text("Player"); }
 static uint32_t language(CPU *c, uint32_t a) { (void)c; (void)a; return text("english"); }
 static uint32_t country(CPU *c, uint32_t a) { (void)c; (void)a; return text("US"); }
+static uint32_t iface(CPU *c, uint32_t a) {                                                      /* an interface: only a handle, never looked into */
+    static uint32_t p;
+    (void)c; (void)a;
+    if (!p) p = gcalloc(256);
+    return p;
+}
 
 HleFn steam_proc(const char *name);
 HleFn steam_proc(const char *name) {
+    /* CSteamworks.dll: Init, ISteamApps_...; steam_api.dll: SteamAPI_Init, SteamAPI_ISteamApps_... with the interface as
+     * first argument */
     static const struct { const char *n; HleFn f; } t[] = {
-        {"InitSafe", yes}, {"Init", yes}, {"SteamAPI_Init", yes}, {"SteamAPI_InitSafe", yes}, {"IsSteamRunning", yes}, {"SteamAPI_IsSteamRunning", yes},
-        {"RestartAppIfNecessary", no}, {"SteamAPI_RestartAppIfNecessary", no},
-        {"ISteamUser_GetSteamID", steam_id}, {"ISteamUser_BLoggedOn", no}, {"ISteamFriends_GetPersonaName", persona},
-        {"ISteamUtils_GetAppID", app_id}, {"ISteamUtils_GetIPCountry", country}, {"ISteamApps_GetCurrentGameLanguage", language},
-        {"ISteamApps_BIsDlcInstalled", dlc}, {"ISteamApps_BIsSubscribedApp", dlc}, {"ISteamApps_BIsSubscribed", yes},
+        {"InitSafe", yes}, {"Init", yes}, {"IsSteamRunning", yes}, {"IsRunning", yes}, {"GetHSteamUser", yes}, {"GetHSteamPipe", yes},
+        {"ISteamUser_GetSteamID", steam_id}, {"ISteamUser_BLoggedOn", no}, {"ISteamUser_GetHSteamUser", yes},
+        {"ISteamFriends_GetPersonaName", persona}, {"ISteamUtils_GetAppID", app_id}, {"ISteamUtils_GetIPCountry", country},
+        {"ISteamUtils_GetSteamUILanguage", language}, {"ISteamApps_GetCurrentGameLanguage", language},
+        {"ISteamApps_GetAvailableGameLanguages", language}, {"ISteamApps_GetAppOwner", steam_id}, {"ISteamApps_BIsSubscribed", yes},
+        {"SteamInternal_CreateInterface", iface}, {"SteamInternal_FindOrCreateUserInterface", iface}, {"SteamClient_", iface},
+        /* nothing to do, nothing to say */
+        {"RestartAppIfNecessary", no}, {"RunCallbacks", no}, {"Shutdown", no}, {"RegisterCallback", no}, {"UnregisterCallback", no},
+        {"RegisterCallResult", no}, {"UnregisterCallResult", no}, {"ISteamClient_SetWarningMessageHook", no},
         {NULL, NULL}};
-    for (int i = 0; t[i].n; i++) if (!strcmp(t[i].n, name)) return t[i].f;
+    int flat = !strncmp(name, "SteamAPI_", 9);
+    const char *s = flat ? name + 9 : name;
+    for (int i = 0; t[i].n; i++) if (!strcmp(t[i].n, s)) return t[i].f;
+    if (!strcmp(s, "ISteamApps_BIsDlcInstalled") || !strcmp(s, "ISteamApps_BIsSubscribedApp")) return flat ? dlc_flat : dlc;
+    if (!strncmp(s, "ISteamClient_GetISteam", 22)) return iface;
+    fprintf(stderr, "usf: Steam: %s: answered with 0\n", name);
     return no;
 }

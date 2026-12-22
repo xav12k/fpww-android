@@ -90,6 +90,46 @@ static void expect(const char *name, IDirect3DSurface9 *s, int x, int y, DWORD w
     check(name, near_(got, want, 2), got);
 }
 
+/* managed textures of many kinds, filled with noise, not used by any draw for 40 frames (DXVK then drops its copy in
+ * system memory, patch 15_evict), then read back: every level and face must still hold what was written */
+static DWORD noise(DWORD *r) { *r ^= *r << 13; *r ^= *r >> 17; *r ^= *r << 5; return *r; }
+static int block(DWORD f) { return f == D3DFMT_DXT1 || f == D3DFMT_DXT5; }
+static void managed(int check_) {
+    static const struct { DWORD f; WORD bits, w, h, levels, cube; const char *n; } K[] = {
+        {D3DFMT_A8R8G8B8, 32, 64, 64, 7, 0, "A8R8G8B8 64x64"}, {D3DFMT_X8R8G8B8, 32, 1280, 720, 11, 0, "X8R8G8B8 1280x720"}, {D3DFMT_A8R8G8B8, 32, 710, 57, 10, 0, "A8R8G8B8 710x57"},
+        {D3DFMT_A8R8G8B8, 32, 483, 332, 1, 0, "A8R8G8B8 483x332"}, {D3DFMT_A8, 8, 64, 64, 1, 0, "A8 64x64"}, {D3DFMT_A8, 8, 128, 128, 8, 0, "A8 128x128"},
+        {D3DFMT_L8, 8, 100, 30, 1, 0, "L8 100x30"}, {51, 16, 256, 64, 1, 0, "A8L8 256x64"}, {D3DFMT_R5G6B5, 16, 33, 65, 1, 0, "R5G6B5 33x65"}, {D3DFMT_A4R4G4B4, 16, 64, 32, 6, 0, "A4R4G4B4 64x32"},
+        {D3DFMT_DXT1, 4, 2048, 2048, 12, 0, "DXT1 2048x2048"}, {D3DFMT_DXT5, 8, 1024, 1024, 11, 0, "DXT5 1024x1024"}, {D3DFMT_DXT5, 8, 700, 800, 1, 0, "DXT5 700x800"},
+        {D3DFMT_DXT5, 8, 512, 256, 10, 0, "DXT5 512x256"}, {D3DFMT_A8R8G8B8, 32, 1, 1, 1, 1, "cube A8R8G8B8 1"}, {D3DFMT_DXT5, 8, 128, 128, 8, 1, "cube DXT5 128"}, {D3DFMT_A8R8G8B8, 32, 16, 16, 5, 1, "cube A8R8G8B8 16"},
+        {D3DFMT_A16B16G16R16, 64, 40, 40, 1, 0, "A16B16G16R16 40x40"}, {113, 64, 32, 32, 6, 0, "A16B16G16R16F 32x32"}};
+    static void *t[sizeof K / sizeof *K];
+    for (int i = 0; i < (int)(sizeof K / sizeof *K); i++) {
+        if (!check_) {
+            HRESULT r = K[i].cube ? dev->lpVtbl->CreateCubeTexture(dev, K[i].w, K[i].levels, 0, K[i].f, D3DPOOL_MANAGED, (IDirect3DCubeTexture9 **)&t[i], 0)
+                                  : dev->lpVtbl->CreateTexture(dev, K[i].w, K[i].h, K[i].levels, 0, K[i].f, D3DPOOL_MANAGED, (IDirect3DTexture9 **)&t[i], 0);
+            if (r < 0) { check(K[i].n, 0, r); t[i] = 0; }
+        }
+        if (!t[i]) continue;
+        DWORD rnd = 77u + i, bad = 0;
+        for (int face = 0; face < (K[i].cube ? 6 : 1); face++) for (int l = 0; l < K[i].levels; l++) {
+            D3DLOCKED_RECT lr;
+            HRESULT r = K[i].cube ? ((IDirect3DCubeTexture9 *)t[i])->lpVtbl->LockRect((IDirect3DCubeTexture9 *)t[i], face, l, &lr, 0, check_ ? D3DLOCK_READONLY : 0)
+                                  : ((IDirect3DTexture9 *)t[i])->lpVtbl->LockRect((IDirect3DTexture9 *)t[i], l, &lr, 0, check_ ? D3DLOCK_READONLY : 0);
+            if (r < 0) { check(K[i].n, 0, r); return; }
+            int w = K[i].w >> l ? K[i].w >> l : 1, h = K[i].h >> l ? K[i].h >> l : 1;
+            int row = block(K[i].f) ? (w + 3) / 4 * K[i].bits * 2 : w * K[i].bits / 8, rows = block(K[i].f) ? (h + 3) / 4 : h;
+            for (int y = 0; y < rows; y++) for (int x = 0; x < row; x++) {
+                BYTE b = (BYTE)noise(&rnd), *p = (BYTE *)lr.pBits + y * lr.Pitch + x;
+                if (K[i].f == 113) b &= 0x3F;                                             /* no NaN */
+                if (!check_) *p = b; else if (*p != b && !(K[i].f == D3DFMT_X8R8G8B8 && x % 4 == 3) && !bad) bad = 0x80000000u | face << 24 | l << 16 | y;
+            }
+            if (K[i].cube) ((IDirect3DCubeTexture9 *)t[i])->lpVtbl->UnlockRect((IDirect3DCubeTexture9 *)t[i], face, l);
+            else ((IDirect3DTexture9 *)t[i])->lpVtbl->UnlockRect((IDirect3DTexture9 *)t[i], l);
+        }
+        if (check_) check(K[i].n, !bad, bad);
+    }
+}
+
 void start(void) {
     out = GetStdHandle((DWORD)-11);
     static WC wc;
@@ -212,6 +252,7 @@ void start(void) {
     HR("CreateQuery occlusion", dev->lpVtbl->CreateQuery(dev, D3DQUERYTYPE_OCCLUSION, &occ));
     HR("CreateQuery event", dev->lpVtbl->CreateQuery(dev, D3DQUERYTYPE_EVENT, &ev));
 
+    managed(0);
     DWORD t0 = GetTickCount();
     for (int frame = 0; frame < 8; frame++) {
         MSG_ msg;
@@ -275,6 +316,10 @@ void start(void) {
     }
     put("      8 frames in ms: "); hex(GetTickCount() - t0); put("\n");
     HR("TestCooperativeLevel", dev->lpVtbl->TestCooperativeLevel(dev));
+    for (int i = 0; i < 40; i++) dev->lpVtbl->Present(dev, 0, 0, 0, 0);
+    put("managed textures after 40 frames:\n");
+    managed(1);
+    managed(1);
     /* another size, like the game's settings menu: default-pool things go first */
     rts->lpVtbl->Release(rts); rt->lpVtbl->Release(rt); bb->lpVtbl->Release(bb); ds->lpVtbl->Release(ds); def->lpVtbl->Release(def);
     dev->lpVtbl->SetStreamSource(dev, 0, 0, 0, 0); dev->lpVtbl->SetTexture(dev, 0, 0); vb->lpVtbl->Release(vb);

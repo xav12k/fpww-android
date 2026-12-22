@@ -400,6 +400,10 @@ int main(int argc, char **argv) {
 #ifdef __ANDROID__
     android_log();
 #endif
+#ifdef __ANDROID__
+    setenv("DXVK_FREE_CHUNKS", "1", 0);                       /* a loading peak's memory goes back to the phone */
+    setenv("DXVK_CHUNK_MB", "32", 0);
+#endif
     for (int k = 0; k < 2; k++) {   /* <data>/env.txt (the launcher's), env_user.txt: lines KEY=VALUE become environment variables */
         char ep[1100], line[1024];
         snprintf(ep, sizeof ep, "%s/%s", g_data_dir, k ? "env_user.txt" : "env.txt");

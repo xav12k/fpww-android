@@ -128,6 +128,9 @@ int usf_is_native(uint32_t target) {
     if (target >= THUNK_BASE && target < THUNK_BASE + THUNK_SIZE) return 1;
     return lifted_at(target) != NULL;
 }
+/* the lifted function at `target`, for the translator's direct calls; NULL for Windows' functions */
+void (*usf_native_fn(uint32_t target))(CPU *);
+void (*usf_native_fn(uint32_t target))(CPU *) { return target >= THUNK_BASE && target < THUNK_BASE + THUNK_SIZE ? NULL : lifted_at(target); }
 void usf_native_call(CPU *c, uint32_t target) {
     if (usf_thunk_call(c, target)) return;
     void (*fn)(CPU *) = lifted_at(target);

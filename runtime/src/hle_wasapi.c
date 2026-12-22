@@ -86,6 +86,7 @@ static uint32_t cl_init(CPU *c, uint32_t a) {                 /* this, mode, fla
     usf_sdl_audio();
     k->st = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL);
     if (!k->st) { fprintf(stderr, "usf: no sound: %s\n", SDL_GetError()); return 0x88890004u; }
+    if (getenv("USF_VOLUME")) SDL_SetAudioStreamGain(k->st, (float)atoi(getenv("USF_VOLUME")) / 100.0f);   /* percent */
     uint64_t dur = R64(a + 12);                               /* in 100 ns */
     k->rate = rate;
     k->frame = ch * bits / 8;

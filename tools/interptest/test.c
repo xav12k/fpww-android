@@ -21,6 +21,7 @@
 uint8_t *usf_mem;                                    /* 0: guest addresses are host addresses here */
 int usf_is_native(uint32_t t) { return t == 0x7FF00000u; }
 void usf_native_call(CPU *c, uint32_t t) { (void)c; (void)t; abort(); }
+void (*usf_native_fn(uint32_t t))(CPU *) { (void)t; return NULL; }
 void usf_unknown(CPU *c, uint32_t at, const char *why) { (void)c; printf("STOP %08x %s esp %08x entry %08x\n", at, why, c->esp, c->interp ? ((IFrame *)c->interp)->entry_esp : 0); exit(1); }
 void usf_cpuid(CPU *c, uint32_t *a, uint32_t *b, uint32_t *d, uint32_t *e) { (void)c; *a = *b = *d = *e = 0; }
 void usf_crash_report(CPU *c, int s, void *a) { (void)c; printf("crash %d %p\n", s, a); exit(1); }
@@ -228,7 +229,7 @@ int main(int argc, char **argv) {
         const Form *F = &forms[fi];
         if (only && !strstr(F->name, only)) continue;
         int bad = 0, done = 0;
-        for (int it = 0; it < rounds && bad < 3; it++) {
+        for (int it = 0; it < rounds && (bad < 3 || rec || play); it++) {        /* (a record file: always all of them) */
             uint8_t *code = (uint8_t *)(uintptr_t)CODE;
             int n = 0;
             for (int k = 0; k < F->nb; k++) code[n++] = F->b[k];
@@ -419,9 +420,9 @@ int main(int argc, char **argv) {
                 }
             }
             if (why[0]) {
-                printf("BAD %-16s ", F->name);
-                for (int k = 0; k < ilen; k++) printf("%02x", code[k]);
-                printf("  %s\n", why);
+                if (bad < 3) printf("BAD %-16s ", F->name);
+                for (int k = 0; k < ilen && bad < 3; k++) printf("%02x", code[k]);
+                if (bad < 3) printf("  %s\n", why);
                 bad++;
             }
         }

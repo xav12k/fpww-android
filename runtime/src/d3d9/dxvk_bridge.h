@@ -19,11 +19,13 @@
 enum { DXB_D3D9 = 1, DXB_DEVICE, DXB_TEXTURE, DXB_CUBE, DXB_VOLTEX, DXB_SURFACE, DXB_VOLUME, DXB_VB, DXB_IB, DXB_VS,
        DXB_PS, DXB_DECL, DXB_QUERY, DXB_STATEBLOCK, DXB_SWAPCHAIN, DXB_NTYPES };
 
+typedef struct { uint32_t guest, size, epoch, frame, frames; } TexShadow;   /* a texture level's guest copy; the last
+                                                            frame it was locked in, and how many different frames */
 typedef struct Lock {                                     /* one open lock */
     uint32_t key, guest, size; void *host; struct Lock *next;
     uint32_t bc, gp, np, w, h;                             /* an emulated DXT level (dxvk_bcemu.c): how to decode it */
+    TexShadow *ts;                                         /* a texture level: its copy */
 } Lock;
-typedef struct { uint32_t guest, size, epoch; } TexShadow;   /* a texture level's guest copy */
 typedef struct {
     void *nat;                 /* DXVK's object */
     int type;

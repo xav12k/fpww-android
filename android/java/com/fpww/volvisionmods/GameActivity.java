@@ -29,7 +29,7 @@ public class GameActivity extends SDLActivity {
     private long lastTime;
     private String touch = "auto";
 
-    static native void nativeSetPad(int buttons, int lt, int rt, int lx, int ly, int present);
+    static native void nativeSetPad(int buttons, int lt, int rt, int lx, int ly, int rx, int ry, int present);
     static native int nativeFrames();
 
     @Override protected String[] getLibraries() { return new String[] {"SDL3", "main"}; }
@@ -42,11 +42,11 @@ public class GameActivity extends SDLActivity {
         super.onCreate(b);
         if (mSurface == null || mLayout == null) return;
         SharedPreferences p = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
-        touch = p.getString("touch", "auto");
+        touch = p.getString("s_touch", "auto");
         ViewGroup.LayoutParams all = new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        pad = new PadView(this, touch, p.getInt("opacity", 70), p.getInt("padsize", 100) / 100f);
+        pad = new PadView(this, touch, Launcher.number(p, "topacity", 70), Launcher.number(p, "tsize", 100) / 100f, p.getString("layout", ""), Launcher.on(p, "vibration", true));
         mLayout.addView(pad, all);
-        if (p.getBoolean("meter", true)) {
+        if (Launcher.on(p, "fpsMeter", true)) {
             fps = new TextView(this);
             fps.setTextColor(0xFFFFFFFF);
             fps.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);

@@ -27,10 +27,24 @@ uint32_t usf_ms(void) {
     return (uint32_t)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
 }
 
+/* USF_DRAW_SHOTS=1 (tests on a slow software GPU): the screen is drawn only in the 3 frames before a capture asked for
+ * with USF_INPUT_CMD's SHOT, so the game itself runs at full speed. Draws into other render targets (textures the game
+ * makes once) are always done. */
+extern int usf_shot_request;
+static int draw_shots = -1;
+static uint32_t rt_w, rt_h, rt_null, screen_w, screen_h;   /* (rt_null: shadow maps, format NULL) */ /* render target 0 now; the back buffer */
+int dxb_draws_off(void) { return draw_shots > 0 && !usf_shot_request && (!rt_w || rt_null || (rt_w == screen_w && rt_h == screen_h)); }
+void dxb_target_set(void *surface) {                       /* render target 0 is set to it (NULL: a new back buffer) */
+    if (draw_shots < 0) draw_shots = getenv("USF_DRAW_SHOTS") != NULL;
+    if (!draw_shots) return;
+    uint32_t d[8] = {0};
+    if (surface) dxb_method(surface, 12)(surface, (uint64_t)(uintptr_t)d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    rt_w = d[6]; rt_h = d[7]; rt_null = d[0] == 0x4C4C554Eu;
+}
+
 /* ---- captures: USF_SHOT="300,900" (frames) or USF_SHOT_MS="5000,9000" (ms), into USF_SHOT_DIR ---- */
 static int want_shot(void) {
-    extern int usf_shot_request;                         /* (USF_INPUT_CMD's SHOT: hle_xinput.c) */
-    if (usf_shot_request) { usf_shot_request = 0; return 1; }
+    if (usf_shot_request) return !--usf_shot_request;    /* (USF_INPUT_CMD's SHOT: hle_xinput.c) */
     const char *lm = getenv("USF_SHOT_MS");
     if (lm) {
         static uint32_t done;
@@ -58,6 +72,12 @@ static void scene_hash(const uint8_t *bits, int32_t pitch, uint32_t w, uint32_t 
     fprintf(stderr, "usf: scene %u %016llx\n", g_frames, (unsigned long long)x);
 }
 static void shot_if_wanted(void *dev, void *chain) {
+    if (draw_shots > 0 && !screen_w) {                     /* the back buffer's size */
+        void *b = NULL;
+        uint32_t d[8] = {0};
+        dxb_method(dev, 18)(dev, 0, 0, 0, (uint64_t)(uintptr_t)&b, 0, 0, 0, 0, 0, 0, 0);
+        if (b) { dxb_method(b, 12)(b, (uint64_t)(uintptr_t)d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); screen_w = d[6]; screen_h = d[7]; dxb_method(b, 2)(b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); }
+    }
     int hash = usf_frame_listed(getenv("USF_SCENE_HASH"), g_frames);
     int file = want_shot();
     if (!hash && !file) return;

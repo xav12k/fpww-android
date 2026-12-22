@@ -20,6 +20,7 @@
 
 #include "hle.h"
 #include "interp.h"
+#include "jit.h"
 #include "usf/flags.h"
 #include "usf/x87.h"
 
@@ -181,8 +182,15 @@ static struct sigaction old_segv, old_bus;
 static void on_segv(int sig, siginfo_t *si, void *uc) {
     CPU *c = g_cpu;
     uint8_t *at = si->si_addr;
+#ifdef USF_JIT
+    if (usf_jit_write_fault(at)) return;                     /* the page holds translated code: forgotten now, write again */
+#endif
     if (c && c->interp && !c->in_hle && !((IFrame *)c->interp)->native && at >= usf_mem && at < usf_mem + (1ull << 32) + 64) {
         IFrame *f = c->interp;
+#ifdef USF_JIT
+        uint32_t e;
+        if (usf_jit_fault(c, uc, &e)) f->cur = usf_mem + e;
+#endif
         f->fault_code = 0xC0000005u;                         /* STATUS_ACCESS_VIOLATION */
         f->fault_addr = (uint32_t)(at - usf_mem);
         f->fault_write = 0;
@@ -216,6 +224,7 @@ void usf_interp_install(void) {
     sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
     sigaction(SIGSEGV, &sa, &old_segv);
     sigaction(SIGBUS, &sa, &old_bus);
+    usf_jit_init();
 }
 CPU *usf_current_cpu(void);
 CPU *usf_current_cpu(void) { return g_cpu; }
@@ -261,15 +270,25 @@ enum { P_66 = 1, P_67 = 2, P_LOCK = 4 };
             if (__atomic_compare_exchange_n(ptr, &o_, n_, 0, SEQ, SEQ)) break; \
         } } while (0)
 
-/* one: a single instruction (usf_step) */
-static inline __attribute__((always_inline)) void run_(CPU *c, IFrame *f, uint32_t eip, const int one) {
+/* mode: RUN_ALL until the frame ends; RUN_ONE a single instruction (usf_step); RUN_COLD until the frame ends (returns 0)
+ * or until code is reached that the translator has or should have (returns its address: jit.h). entry: how eip was
+ * reached (JX_*), when translated code left there. */
+enum { RUN_ALL, RUN_ONE, RUN_COLD };
+static inline __attribute__((always_inline)) uint32_t run_(CPU *c, IFrame *f, uint32_t eip, const int mode, const uint32_t entry) {
     uint32_t *const r = &c->eax;
     uint8_t *const M = usf_mem;
     const uint8_t *p = M + eip;
     uint32_t seg, pf, rep, op, m, reg, rm, ea = 0, t, v;
 
+    if (mode == RUN_COLD && entry) {
+        t = eip;
+        if (entry == JX_JUMP) goto jump;
+        if (entry == JX_RET) goto returned;
+        v = R32(c->esp);                                                     /* JX_CALL: the return address is pushed */
+        goto called;
+    }
     for (int done = 0;; done = 1) {
-        if (one && done) return;
+        if (mode == RUN_ONE && done) return 0;
         f->cur = p;
         seg = 0;
         pf = 0;
@@ -415,9 +434,16 @@ static inline __attribute__((always_inline)) void run_(CPU *c, IFrame *f, uint32
         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77:
         case 0x78: case 0x79: case 0x7A: case 0x7B: case 0x7C: case 0x7D: case 0x7E: case 0x7F:
             t = IMM8S();
-            if (cond(c, op)) p = M + (uint32_t)(GIP() + t);
+            if (cond(c, op)) {
+                p = M + (uint32_t)(GIP() + t);
+                if (mode == RUN_COLD && (int32_t)t < 0 && jit_want(GIP())) return GIP();
+            }
             break;
-        case 0xEB: t = IMM8S(); p = M + (uint32_t)(GIP() + t); break;
+        case 0xEB:
+            t = IMM8S();
+            p = M + (uint32_t)(GIP() + t);
+            if (mode == RUN_COLD && (int32_t)t < 0 && jit_want(GIP())) return GIP();
+            break;
         case 0xE9: t = IMM32(); t += GIP(); goto jump;
         case 0xE8: t = IMM32(); t += GIP(); goto call;
         case 0xE0: case 0xE1: case 0xE2:
@@ -723,7 +749,10 @@ static inline __attribute__((always_inline)) void run_(CPU *c, IFrame *f, uint32
             case 0x80: case 0x81: case 0x82: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87:
             case 0x88: case 0x89: case 0x8A: case 0x8B: case 0x8C: case 0x8D: case 0x8E: case 0x8F:
                 t = IMM32();
-                if (cond(c, op)) p = M + (uint32_t)(GIP() + t);
+                if (cond(c, op)) {
+                    p = M + (uint32_t)(GIP() + t);
+                    if (mode == RUN_COLD && (int32_t)t < 0 && jit_want(GIP())) return GIP();
+                }
                 break;
             case 0x90: case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97:
             case 0x98: case 0x99: case 0x9A: case 0x9B: case 0x9C: case 0x9D: case 0x9E: case 0x9F:
@@ -917,8 +946,9 @@ static inline __attribute__((always_inline)) void run_(CPU *c, IFrame *f, uint32
 
     call:
         v = GIP();
+        PUSH32(v);
+    called:
         if (UNLIKELY(usf_is_native(t))) {
-            PUSH32(v);
             TRAIL(t);
             f->native = 1;
             usf_native_call(c, t);
@@ -926,8 +956,8 @@ static inline __attribute__((always_inline)) void run_(CPU *c, IFrame *f, uint32
             p = M + v;
             continue;
         }
-        PUSH32(v);
         TRAIL(t);
+        if (mode == RUN_COLD && jit_want(t)) return t;
         p = M + t;
         continue;
 
@@ -944,11 +974,12 @@ static inline __attribute__((always_inline)) void run_(CPU *c, IFrame *f, uint32
             t = v;
             goto returned;
         }
+        if (mode == RUN_COLD && jit_want(t)) return t;
         p = M + t;
         continue;
 
     returned:
-        if (t == f->ret && c->esp > f->entry_esp) return;
+        if (t == f->ret && c->esp > f->entry_esp) return 0;
         if (UNLIKELY(c->esp > f->entry_esp + 64u)) usf_goto_guest(c, t);
         if (UNLIKELY(usf_is_native(t))) {                                    /* push address; ret */
             v = R32(c->esp);
@@ -958,13 +989,31 @@ static inline __attribute__((always_inline)) void run_(CPU *c, IFrame *f, uint32
             t = v;
             goto returned;
         }
+        if (mode == RUN_COLD && jit_want(t)) return t;
         p = M + t;
         continue;
     }
 }
 
-static __attribute__((noinline)) void run(CPU *c, IFrame *f, uint32_t eip) { run_(c, f, eip, 0); }
-static __attribute__((noinline)) void run_one(CPU *c, IFrame *f, uint32_t eip) { run_(c, f, eip, 1); }
+static __attribute__((noinline)) void run_all(CPU *c, IFrame *f, uint32_t eip) { run_(c, f, eip, RUN_ALL, 0); }
+static __attribute__((noinline)) void run_one(CPU *c, IFrame *f, uint32_t eip) { run_(c, f, eip, RUN_ONE, 0); }
+#ifdef USF_JIT
+static __attribute__((noinline)) uint32_t run_cold(CPU *c, IFrame *f, uint32_t eip, uint32_t entry) { return run_(c, f, eip, RUN_COLD, entry); }
+#endif
+static void run(CPU *c, IFrame *f, uint32_t eip) {
+#ifdef USF_JIT
+    if (usf_jit_on) {
+        uint32_t entry = JX_NEXT;
+        if (usf_jit_eager) eip = usf_jit_go(c, f, eip, &entry);                    /* tests: translate at once */
+        for (;;) {
+            eip = run_cold(c, f, eip, entry);
+            if (!eip) return;
+            eip = usf_jit_go(c, f, eip, &entry);
+        }
+    }
+#endif
+    run_all(c, f, eip);
+}
 
 static void interp_frame(CPU *c, uint32_t target, uint32_t entry, void (*body)(CPU *), int stay) {
     IFrame f;

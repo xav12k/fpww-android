@@ -337,7 +337,12 @@ static uint32_t dispatch(CPU *c, uint32_t a, int slot) {
     }
     uint32_t bcf = w->type == DXB_DEVICE ? dxe_create(slot, x) : 0;   /* DXT made as RGBA8 (dxvk_bcemu.c) */
     if (w->type == DXB_D3D9 && slot == 10 && dxe_on() && dxe_block(ARG(6)) && !(ARG(4) & 3u)) return 0;   /* DXT: yes */
-    if (draw) g_dev.draws++;
+    if (draw) {
+        int dxb_draws_off(void);                             /* dxvk_present.c */
+        g_dev.draws++;
+        if (dxb_draws_off()) return 0;
+    }
+    if (w->type == DXB_DEVICE && slot == 37 && ARG(1) == 0) { void dxb_target_set(void *); dxb_target_set(dxb_nat(ARG(2))); }
     if (w->type == DXB_DEVICE && slot >= 30 && slot <= 35) dxb_gpu_epoch++;   /* the GPU may write a texture level */
     if (w->type == DXB_D3D9 && slot == 5 && idlog) {   /* (analysis) the adapter's GUID */
         uint32_t r5 = (uint32_t)dxb_method(w->nat, 5)(w->nat, x[0], x[1], x[2], 0, 0, 0, 0, 0, 0, 0, 0);

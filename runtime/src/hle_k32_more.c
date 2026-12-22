@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "hle.h"
+#include "jit.h"
 
 #define OK_(name) uint32_t k32_##name(CPU *c, uint32_t a) { (void)c; (void)a; return 1; }
 
@@ -76,7 +77,7 @@ uint32_t k32_GlobalMemoryStatusEx(CPU *c, uint32_t a) {
     W64(p + 40, 0xFFFE0000ull); W64(p + 48, 0xC0000000ull);   /* address space */
     return 1;
 }
-OK_(FlushInstructionCache)
+uint32_t k32_FlushInstructionCache(CPU *c, uint32_t a) { (void)c; if (ARG(1)) usf_jit_forget(ARG(1), ARG(2)); return 1; }
 
 /* ---- environment ---- */
 static pthread_mutex_t env_lock = PTHREAD_MUTEX_INITIALIZER;

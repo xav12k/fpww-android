@@ -4,6 +4,7 @@
  * the interpreter (checked against a real CPU by test.c) and once as lifted C, and compares registers, x87, xmm and all
  * memory a function can reach here (its .data, a scratch area full of random values and pointers, the stack). A sample
  * that calls Windows, faults, raises an exception or runs too long in the interpreter is skipped.
+ * With JIT=1 (and USF_JIT_HOT=0) the run-time translator takes the lifted code's place: ARM64 builds only.
  * usage: lifted <file.dll|exe> [seeds per function] [first] [count]        ONLY=<hex address>: one function
  */
 #include <math.h>
@@ -17,6 +18,7 @@
 
 #include "../../runtime/src/hle.h"
 #include "../../runtime/src/interp.h"
+#include "../../runtime/src/jit.h"
 #include "usf/flags.h"
 #include "usf/table.h"
 #undef getenv
@@ -36,6 +38,7 @@ static void (*fn_at(uint32_t a))(CPU *) {
     return lo < TABLE_COUNT && TABLE[lo].addr == a ? TABLE[lo].fn : NULL;
 }
 static uint32_t text_lo, text_hi;
+void (*usf_native_fn(uint32_t t))(CPU *) { return lifted_mode ? fn_at(t) : NULL; }
 int usf_is_native(uint32_t t) {
     if ((t < text_lo || t >= text_hi) && (t < THUNK_BASE || t >= THUNK_BASE + THUNK_SIZE)) stop(S_FAULT);  /* random data as code */
     return (t >= THUNK_BASE && t < THUNK_BASE + THUNK_SIZE) || (lifted_mode && fn_at(t)); }
@@ -48,7 +51,7 @@ void usf_icall(CPU *c, uint32_t t) {
 }
 void usf_unknown(CPU *c, uint32_t at, const char *why) { (void)c; (void)at; (void)why; stop(S_UNKNOWN); abort(); }
 void usf_cpuid(CPU *c, uint32_t *a, uint32_t *b, uint32_t *d, uint32_t *e) { (void)c; *a = 1; *b = *d = *e = 0; }
-void usf_crash_report(CPU *c, int s, void *a) { (void)c; (void)s; (void)a; stop(S_FAULT); }
+void usf_crash_report(CPU *c, int s, void *at_) { if (getenv("CRASHLOG")) fprintf(stderr, "crash: signal, address %p, eip block at frame\n", at_); (void)c; (void)s; (void)at_; stop(S_FAULT); }
 uint32_t usf_exception(CPU *c, uint32_t code, uint32_t eip, uint32_t fl, uint32_t n, const uint32_t *info) { (void)c; (void)fl; (void)n; (void)info;
     if (lifted_mode && getenv("LIFTED_LOG")) fprintf(stderr, "exception %08x at %08x\n", code, eip);
     stop(S_EXC); return 0; }
@@ -130,6 +133,7 @@ int main(int argc, char **argv) {
     sigaction(SIGALRM, &sa, NULL);
     long compared = 0, skipped[6] = {0}, bad = 0;
     unsigned badf = 0, donef = 0;
+    const int jit = getenv("JIT") != NULL;                    /* the run-time translator instead of the lifted code (ARM64) */
     const uint32_t only = getenv("ONLY") ? (uint32_t)strtoul(getenv("ONLY"), NULL, 16) : 0;      /* one function (address) */
     for (unsigned i = first; i < TABLE_COUNT && i < first + count; i++) {
         uint32_t at = TABLE[i].addr;
@@ -153,12 +157,15 @@ int main(int argc, char **argv) {
                 memcpy(HOST(dlo), data0, dsz); memcpy(HOST(SCR), scr0, SCR_SIZE); memcpy(HOST(STK), stk0, STK_SIZE);
                 memset(HOST(TEB), 0, 0x1000); W32(TEB, 0xFFFFFFFFu); W32(TEB + 0x18, TEB);
                 c = c0;
-                lifted_mode = mode;
+                lifted_mode = mode && !jit;
+#ifdef USF_JIT
+                usf_jit_on = mode && jit;
+#endif
                 struct itimerval tv = {{0, 0}, {0, mode ? 900000 : 40000}}, off = {{0, 0}, {0, 0}};
                 int w = sigsetjmp(out, 1);
                 if (!w) {
                     setitimer(ITIMER_REAL, &tv, NULL);
-                    if (mode) TABLE[i].fn(&c); else usf_interp(&c, at);
+                    if (mode && !jit) TABLE[i].fn(&c); else usf_interp(&c, at);
                 }
                 setitimer(ITIMER_REAL, &off, NULL);
                 why[mode] = w;

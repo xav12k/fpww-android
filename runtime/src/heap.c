@@ -16,6 +16,7 @@
 #include <sys/mman.h>
 
 #include "hle.h"
+#include "jit.h"
 
 #define ARENA_LO 0x20000000u
 #define ARENA_HI 0x60000000u
@@ -186,6 +187,7 @@ static uint32_t find_range(uint32_t size) {
     return 0;
 }
 static void set_pages(uint32_t lo, uint32_t hi, uint8_t st, uint8_t prot) {
+    usf_jit_forget(lo, hi - lo);                                      /* translated code there, if any, is gone */
     memset(pg_state + (lo >> 12), st, (hi - lo) >> 12);
     memset(pg_prot + (lo >> 12), prot, (hi - lo) >> 12);
 }

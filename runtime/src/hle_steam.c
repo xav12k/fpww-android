@@ -2,21 +2,83 @@
  *
  * What it does: answers "Steam is running, one local user, no network", so the game reaches its menus. Everything not
  * listed here returns 0 and is named once in the log.
- * What it does not do: talk to Steam, own anything on the player's behalf: DLC is reported as not installed unless the
- * player lists the app ids of the DLC they bought in <data>/dlc.txt, one per line.
+ * DLC is reported as installed when Steam's own list of the player's downloads says so (below).
+ * What it does not do: talk to Steam, or own anything on the player's behalf.
  */
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "hle.h"
 
+/* ---- the player's DLC ----
+ * Steam writes steamapps/appmanifest_564230.acf on the player's PC: which downloads of the game are installed, and for
+ * each DLC's download the DLC's app id ("dlcappid"). The player copies that file along with the game: into the game's
+ * folder, next to it, or as it is on the PC (steamapps/common/<game>, the file in steamapps). Its text is
+ * "key" "value" and "key" { ... }. */
+#define APP 564230u
+static uint32_t owned[64];
+static int nowned;
+
+static int token(const char **p, char *out, size_t n) {       /* '"' (text in out), '{', '}' or 0 at the end */
+    const char *q = *p;
+    while (*q && *q != '"' && *q != '{' && *q != '}') q++;
+    if (!*q) { *p = q; return 0; }
+    int k = *q++;
+    if (k == '"') {
+        size_t l = 0;
+        for (; *q && *q != '"'; q++) { if (*q == '\\' && q[1]) q++; if (l + 1 < n) out[l++] = *q; }
+        out[l] = 0;
+        if (*q) q++;
+    }
+    *p = q;
+    return k;
+}
+int steam_manifest_dlc(const char *text, uint32_t *ids, int max);
+int steam_manifest_dlc(const char *text, uint32_t *ids, int max) {        /* how many; -1: not this game's file */
+    char key[256] = "", v[1024], path[8][64], off[1024] = "";
+    int depth = 0, n = 0, have = 0, right = 0, k;
+    const char *p = text;
+    while ((k = token(&p, v, sizeof v))) {
+        if (k == '{') { if (depth < 8) snprintf(path[depth], sizeof path[0], "%s", key); depth++; have = 0; continue; }
+        if (k == '}') { if (depth) depth--; have = 0; continue; }
+        if (!have) { snprintf(key, sizeof key, "%s", v); have = 1; continue; }
+        have = 0;
+        if (depth == 1 && !strcasecmp(key, "appid")) right = strtoul(v, NULL, 10) == APP;
+        if (depth == 3 && !strcasecmp(path[1], "InstalledDepots") && !strcasecmp(key, "dlcappid") && n < max) ids[n++] = (uint32_t)strtoul(v, NULL, 10);
+        if (!strcasecmp(key, "DisabledDLC")) snprintf(off, sizeof off, ",%s,", v);                 /* switched off in Steam */
+    }
+    if (!right) return -1;
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        char t[16];
+        snprintf(t, sizeof t, ",%u,", ids[i]);
+        if (ids[i] && !strstr(off, t)) ids[m++] = ids[i];
+    }
+    return m;
+}
+static void find_dlc(void) {
+    static const char *const at[] = {"", "/..", "/../.."};
+    char p[1200];
+    for (int i = 0; i < 3; i++) {
+        snprintf(p, sizeof p, "%s%s/appmanifest_%u.acf", g_game_dir, at[i], APP);
+        FILE *f = fopen(p, "rb");
+        if (!f) continue;
+        char *b = calloc(1, 1 << 18);
+        if (b && fread(b, 1, (1 << 18) - 1, f)) { int n = steam_manifest_dlc(b, owned, 64); if (n >= 0) { nowned = n; fclose(f); free(b); fprintf(stderr, "usf: Steam: %d DLC packs in %s\n", n, p); return; } }
+        free(b);
+        fclose(f);
+    }
+    fprintf(stderr, "usf: Steam: no appmanifest_%u.acf with the game: no DLC\n", APP);
+}
 static int is_owned_dlc(uint32_t app) {
-    char p[1100], line[64];
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, find_dlc);
     int ok = 0;
-    snprintf(p, sizeof p, "%s/dlc.txt", g_data_dir);
-    FILE *f = fopen(p, "r");
-    while (f && fgets(line, sizeof line, f)) if ((uint32_t)strtoul(line, NULL, 10) == app && app) ok = 1;
-    if (f) fclose(f);
+    for (int i = 0; i < nowned; i++) ok |= owned[i] == app;
+    static uint32_t said[64];
+    for (int i = 0; i < 64 && said[i] != app; i++) if (!said[i]) { said[i] = app; fprintf(stderr, "usf: Steam: DLC %u: %s\n", app, ok ? "installed" : "not installed"); break; }
     return ok;
 }
 

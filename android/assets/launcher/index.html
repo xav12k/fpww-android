@@ -362,7 +362,7 @@ const DEF={preset:'balanced',fps:60,res:'1280x720',fpsMeter:true,volume:100,touc
 const PRESETS={fast:{res:'960x540',fps:60},balanced:{res:'1280x720',fps:60}};
 let ST=Object.assign({},DEF,J(LS('fp_settings'),{}),J(call('getSettings'),{}));
 function save(k){ LS('fp_settings',JSON.stringify(ST)); if(k) call('setSetting',k,ST[k]); }
-let GAME=Object.assign({chosen:DEMO,type:DEMO?'nsp':'',name:DEMO?'Fire Pro Wrestling World':'',path:''},J(LS('fp_game'),{}),J(call('getGameInfo'),{}));
+let GAME=Object.assign({chosen:DEMO,type:DEMO?'nsp':'',name:DEMO?'Fire Pro Wrestling World':'',path:''},J(LS('fp_game'),{}),{dlc:null},J(call('getGameInfo'),{}));
 let SETUP=J(call('getSetupStatus'),null);
 function setup(){ const s=SETUP||{}; return {game:s.game!=null?!!s.game:!!GAME.chosen, code:s.code!=null?!!s.code:(DEMO&&!!GAME.chosen), graphics:s.graphics!=null?!!s.graphics:true, codeInfo:s.codeInfo||'', gfxInfo:s.gfxInfo||''}; }
 function ready(){ const s=setup(); return s.game&&s.code&&s.graphics; }
@@ -410,6 +410,9 @@ const PAGES={
    hdr('Choose'),
    act('autoDetect','Auto-detect','search phone storage for the game','SCAN'),
    act('pickFolder','Select game folder','the folder with FireProWrestlingW.exe','SELECT'),
+   hdr('DLC'),
+   info('YOUR DLC',()=>!GAME.chosen?['—']:!GAME.dlc?['Steam list not found',0]:GAME.dlc.length?[GAME.dlc.length+(GAME.dlc.length===1?' pack':' packs')+' found',1]:['No packs in the list'],
+     GAME.dlc&&GAME.dlc.length?esc(GAME.dlc.join(' · ')):'put appmanifest_564230.acf in the game folder'),
  ];},extra:()=>`<div class="pbar" id="pbar"><i></i></div><div class="note" id="dnote">${esc(setup().codeInfo||'Use the game from your own copy.')}</div>`},
  gfx:{ic:'bolt',t:'GRAPHICS',d:'Speed vs. sharpness',v:2,rows:()=>[
    seg('preset','Quick preset','changes the settings below',[O('fast','FAST'),O('balanced','BALANCED'),O('custom','CUSTOM',0,1)]),
@@ -657,7 +660,7 @@ function edKey(k){ const b=LAYOUT[edSel];
 
 /* ======================= calls from Android ======================= */
 window.onScanProgress=p=>{ progress(true,null,p); };
-window.onGameStatus=json=>{ const g=J(json,null); if(!g) return; GAME=Object.assign({},GAME,g); LS('fp_game',JSON.stringify(GAME)); SETUP=J(call('getSetupStatus'),SETUP); if(SETUP&&DEMO) SETUP.game=GAME.chosen;
+window.onGameStatus=json=>{ const g=J(json,null); if(!g) return; GAME=Object.assign({},GAME,{dlc:null},g); LS('fp_game',JSON.stringify(GAME)); SETUP=J(call('getSetupStatus'),SETUP); if(SETUP&&DEMO) SETUP.game=GAME.chosen;
   toast(GAME.chosen?'Game found ✓':'Game not found'); if(page==='files'){ prow=PAGES.files.rows(); progress(false,GAME.chosen?'Ready to play.':'Not found. Select the folder yourself.'); drawRows(); } refreshHome(); };
 window.onSetupStatus=json=>{ const s=J(json,null); if(!s) return; SETUP=s; if(page==='files'){ prow=PAGES.files.rows(); progress(false,s.codeInfo||(s.code?'Game code ready ✓':'Game code not ready')); drawRows(); } else if(page) { prow=PAGES[page].rows(); drawRows(); } toast(s.game&&s.code&&s.graphics?'Setup complete ✓':'Setup updated'); refreshHome(); };
 window.onSaveStatus=(what,ok)=>{ ok=ok===true||ok==='true'; toast(ok?(what==='export'?'Saves exported ✓':'Saves imported ✓'):'Failed: '+what); SAVE=J(call('getSaveInfo'),SAVE); if(page==='extras'){ prow=PAGES.extras.rows(); drawRows(); } refreshHome(); };

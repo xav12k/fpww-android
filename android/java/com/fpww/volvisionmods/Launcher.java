@@ -152,6 +152,8 @@ public class Launcher extends Activity {
             o.put("type", "");
             o.put("name", gamePath.isEmpty() ? "" : "Fire Pro Wrestling World");
             o.put("path", gamePath);
+            java.util.List<String> dlc = gamePath.isEmpty() ? null : Dlc.of(gamePath);
+            if (dlc != null) o.put("dlc", new org.json.JSONArray(dlc));
         } catch (Exception ignored) { }
         return o.toString();
     }

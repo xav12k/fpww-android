@@ -15,6 +15,7 @@
 #include <time.h>
 
 #include "hle.h"
+#include "unaligned.h"
 #include "thread.h"
 
 /* ---- critical sections ---- */
@@ -420,16 +421,18 @@ uint32_t k32_InterlockedFlushSList(CPU *c, uint32_t a) {
 
 /* ---- Interlocked (exported functions; the inline `lock` forms are lifted directly) ---- */
 #define P32(x) ((uint32_t *)HOST(x))
-uint32_t k32_InterlockedIncrement(CPU *c, uint32_t a) { (void)c; return __atomic_add_fetch(P32(ARG(0)), 1u, __ATOMIC_SEQ_CST); }
-uint32_t k32_InterlockedDecrement(CPU *c, uint32_t a) { (void)c; return __atomic_sub_fetch(P32(ARG(0)), 1u, __ATOMIC_SEQ_CST); }
-uint32_t k32_InterlockedExchange(CPU *c, uint32_t a) { (void)c; return __atomic_exchange_n(P32(ARG(0)), ARG(1), __ATOMIC_SEQ_CST); }
-uint32_t k32_InterlockedExchangeAdd(CPU *c, uint32_t a) { (void)c; return __atomic_fetch_add(P32(ARG(0)), ARG(1), __ATOMIC_SEQ_CST); }
-uint32_t k32_InterlockedCompareExchange(CPU *c, uint32_t a) {
-    (void)c;
-    uint32_t exp = ARG(2);
-    __atomic_compare_exchange_n(P32(ARG(0)), &exp, ARG(1), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return exp;
+static uint32_t ilock(uint32_t at, int op, uint32_t v, uint32_t expected) {      /* returns the old value */
+    if (at & 3u) return usf_unaligned_op(HOST(at), op, v, expected);
+    if (op == UA_XCHG) return __atomic_exchange_n(P32(at), v, __ATOMIC_SEQ_CST);
+    if (op == UA_ADD) return __atomic_fetch_add(P32(at), v, __ATOMIC_SEQ_CST);
+    __atomic_compare_exchange_n(P32(at), &expected, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
 }
+uint32_t k32_InterlockedIncrement(CPU *c, uint32_t a) { (void)c; return ilock(ARG(0), UA_ADD, 1u, 0) + 1u; }
+uint32_t k32_InterlockedDecrement(CPU *c, uint32_t a) { (void)c; return ilock(ARG(0), UA_ADD, 0xFFFFFFFFu, 0) - 1u; }
+uint32_t k32_InterlockedExchange(CPU *c, uint32_t a) { (void)c; return ilock(ARG(0), UA_XCHG, ARG(1), 0); }
+uint32_t k32_InterlockedExchangeAdd(CPU *c, uint32_t a) { (void)c; return ilock(ARG(0), UA_ADD, ARG(1), 0); }
+uint32_t k32_InterlockedCompareExchange(CPU *c, uint32_t a) { (void)c; return ilock(ARG(0), UA_CAS, ARG(1), ARG(2)); }
 
 /* ---- winmm multimedia timers: a host thread calling the game's callback ---- */
 typedef struct { uint32_t delay, cb, user, periodic, flags, id; volatile int stop; CPU *c; pthread_t th; } MmTimer;

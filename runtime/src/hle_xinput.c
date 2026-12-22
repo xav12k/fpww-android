@@ -100,12 +100,14 @@ static uint16_t remote(uint8_t *lt, uint8_t *rt) {
     static char cur[32], line[64];
     const char *path = getenv("USF_INPUT_CMD");
     if (!path) return 0;
+    uint32_t now = g_frames;
+    if (!now) { uint32_t usf_ms(void); now = usf_ms() / 16u; }        /* no graphics (-nographics): by the clock */
     if (!f && !tried) { tried = 1; f = fopen(path, "r"); if (f) fseek(f, 0, SEEK_END); }
     if (!f) { f = fopen(path, "r"); if (!f) return 0; }
     /* a press: 6 frames down, 6 up, counted in frames (the game polls the pad several times a frame: counting
        polls made a press shorter than a frame, and some menus never saw it) */
     if (busy) {
-        uint32_t d = g_frames - since;
+        uint32_t d = now - since;
         if (d < 12) return d < 6 ? keys_bits(cur, lt, rt) : 0;
         busy = 0;
     }
@@ -115,7 +117,7 @@ static uint16_t remote(uint8_t *lt, uint8_t *rt) {
     if (!strcmp(line, "SHOT")) { usf_shot_request = getenv("USF_DRAW_SHOTS") ? 3 : 1; return 0; }
     snprintf(cur, sizeof cur, "%s", line);
     busy = 1;
-    since = g_frames;
+    since = now;
     return keys_bits(cur, lt, rt);
 }
 static uint16_t keys_bits(const char *k, uint8_t *lt, uint8_t *rt) {

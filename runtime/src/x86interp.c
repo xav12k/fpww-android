@@ -21,6 +21,7 @@
 #include "hle.h"
 #include "interp.h"
 #include "jit.h"
+#include "unaligned.h"
 #include "usf/flags.h"
 #include "usf/x87.h"
 
@@ -182,6 +183,7 @@ static struct sigaction old_segv, old_bus;
 static void on_segv(int sig, siginfo_t *si, void *uc) {
     CPU *c = g_cpu;
     uint8_t *at = si->si_addr;
+    if (sig == SIGBUS && si->si_code == BUS_ADRALN && usf_unaligned_fault(uc)) return;   /* an atomic at an odd address */
 #ifdef USF_JIT
     if (usf_jit_write_fault(at)) return;                     /* the page holds translated code: forgotten now, write again */
 #endif

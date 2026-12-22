@@ -2,15 +2,21 @@
 # Builds the APK without Gradle: aapt2 (resources), javac + d8 (our Java and SDL3's), the native libraries, zipalign and
 # apksigner.
 #   ANDROID_HOME=<sdk> sh tools/android/build_apk.sh <libs folder> <folder with the .so files> <out.apk>
-#   env: VERSION (0.1), VERSION_CODE (1), KEYSTORE and KEYPASS (else a throw-away debug key)
+#   env: PUBLIC=1: the APK for everybody (updates from GitHub; the .so must hold no converted game code: checked here)
+#        VERSION (0.1), VERSION_CODE (1), KEYSTORE and KEYPASS (else a throw-away debug key)
 set -e
 L=$1; SO=$2; APK=$3
 cd "$(dirname "$0")/../.."
 BT=$(ls -d "$ANDROID_HOME"/build-tools/3[4-9]* | sort -V | tail -1); JAR=$(ls -d "$ANDROID_HOME"/platforms/android-3[4-9]/android.jar | sort -V | tail -1)
 W=$(mktemp -d); mkdir -p "$W/gen" "$W/classes" "$W/sdl"
 VERSION=${VERSION:-0.1}; VERSION_CODE=${VERSION_CODE:-1}
+cp -r android/assets "$W/assets"
+if [ -n "$PUBLIC" ]; then
+  [ "$(stat -c %s "$SO/libmain.so")" -lt 12000000 ] || { echo "libmain.so is too large: converted game code inside?"; exit 1; }
+  echo "$VERSION" > "$W/assets/public.txt"
+fi
 "$BT/aapt2" compile --dir android/res -o "$W/res.zip"
-"$BT/aapt2" link -o "$W/base.apk" -I "$JAR" --manifest android/AndroidManifest.xml --java "$W/gen" -A android/assets \
+"$BT/aapt2" link -o "$W/base.apk" -I "$JAR" --manifest android/AndroidManifest.xml --java "$W/gen" -A "$W/assets" \
   --min-sdk-version 29 --target-sdk-version 34 --version-code "$VERSION_CODE" --version-name "$VERSION" "$W/res.zip"
 cp -r "$L/sdl-java/." "$W/sdl/"
 # the thread that runs the game: translated code needs more stack than a Java thread's 1 MB

@@ -1,15 +1,26 @@
-# Fire Pro Wrestling World - Android (static recompilation)
+# FPW for Android (unofficial)
 
-Android port of the Steam (Windows, x86-32, Unity 5.6.5 / Mono) build of Fire Pro Wrestling World, made by Shadow Xavier.
+An unofficial Android port of the Steam version of Fire Pro Wrestling World (Windows, 32-bit, Unity 5.6), made by Shadow Xavier.
+**You need your own copy of the game.** Nothing of the game is in this repository or in its APKs: no code, no pictures, no sound.
 
-Method: the "USF4 method" - the game's x86 code is lifted ahead of time to C and compiled for ARM64, with our own
-Windows runtime and Direct3D 9 on Vulkan (DXVK). No emulation, no Wine.
+## Play
+1. Install the newest APK from [Releases](https://github.com/xav12k/fpww-android/releases).
+2. Copy your game folder from the PC to the phone (the one with `FireProWrestlingW.exe` and `FireProWrestlingW_Data`), for example into `Download`.
+3. Open the app: it finds the folder, or choose it under FILES. Press PLAY.
 
-This repository starts from the code of **UltraStreetFighterIVPCRecomp by BelmanteGu**
-(https://github.com/BelmanteGu/UltraStreetFighterIVPCRecomp), used with the author's permission.
+New versions show up in the app by themselves, with what is new in them.
 
-No game files are in this repository. You need your own copy of the game.
+## What you need
+- Android 10 or newer, a 64-bit phone with Vulkan 1.1, about 4 GB of memory or more
+- Snapdragon (Adreno), and other chips: Mali, Exynos (little tested: please send your log)
 
-## Status
-- Phase 1 (analysis of FireProWrestlingW.exe and mono.dll): done, see docs/FPWW_ANALYSIS.md
-- Next: lifter front end for this exe, then runtime, Mono handling, launcher and test.
+## How it works
+The app translates the game's x86 code to ARM64 while it runs (`runtime/src/jit_arm64.c`), answers the Windows calls itself
+(`runtime/src/hle_*.c`) and draws Direct3D 9 through DXVK on Vulkan (`gfx/`). No Wine and no other emulator.
+
+## Thanks
+This port starts from **UltraStreetFighterIVPCRecomp by BelmanteGu**
+(https://github.com/BelmanteGu/UltraStreetFighterIVPCRecomp), used with the author's permission. DXVK (zlib), SDL3 (zlib),
+libadrenotools (BSD-2-Clause), etcpak (BSD-3-Clause).
+
+Fire Pro Wrestling is a trademark of its owner, Spike Chunsoft. This project is not made, checked or supported by them.

@@ -5,6 +5,8 @@
  * registers, the defined flags, x87 stack, xmm and mm registers and the scratch memory. x86-64 Linux only, but the CPU's
  * answers can be written to a file (RECORD=<file>) and compared with the interpreter built for another processor
  * (REPLAY=<file>, same rounds: tools/interptest/arm64.sh).
+ * The run-time translator instead of the interpreter: USF_JIT_HOT=0 USF_JIT_FORGET=1000 (without the second it gives this
+ * page up after 60 rewrites and the interpreter does the rest: the test then says nothing). VERBOSE=1: the forms' names
  * usage: test [rounds per form] [only names containing this]
  */
 #include <math.h>
@@ -229,6 +231,7 @@ int main(int argc, char **argv) {
     for (int fi = 0; fi < nforms; fi++) {
         const Form *F = &forms[fi];
         if (only && !strstr(F->name, only)) continue;
+        if (getenv("VERBOSE")) fprintf(stderr, "%s\n", F->name);
         int bad = 0, done = 0;
         for (int it = 0; it < rounds && (bad < 3 || rec || play); it++) {        /* (a record file: always all of them) */
             uint8_t *code = (uint8_t *)(uintptr_t)CODE;

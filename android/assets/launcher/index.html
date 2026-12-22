@@ -48,6 +48,25 @@ html,body{position:fixed;inset:0;width:100%;height:100%;background:#09090b;overf
 .cd .bdg{position:absolute;right:10px;top:12px;width:12px;height:12px;border-radius:50%;background:var(--bad);box-shadow:0 0 10px var(--bad);display:none}.cd.warn .bdg{display:block}
 .tt{position:absolute;left:0;right:0;bottom:30px;text-align:center;opacity:0;transform:translateY(16px);transition:all .5s;pointer-events:none}.tt.on{opacity:1;transform:none}
 #hint{position:absolute;left:30px;bottom:12px;font-size:12px;color:var(--go);animation:up .6s 1s both}#cred{position:absolute;right:30px;bottom:12px;font:600 10px var(--mono);color:var(--mut)}
+/* the update pop-up: a banner that cuts in from the side over the ring */
+#upd{position:absolute;inset:0;z-index:90;display:none;background:linear-gradient(100deg,rgba(0,0,0,.35),rgba(0,0,0,.88) 45%)}#upd.on{display:block}
+#upd .num{position:absolute;left:44px;top:128px;width:330px;transform:skewX(-10deg);animation:lft .5s cubic-bezier(.2,.9,.2,1) both}
+#upd .num small{display:inline-block;background:#ff8a1c;color:#1a0607;font:900 italic 15px Roboto;letter-spacing:4px;padding:5px 14px}
+#upd .num b{display:block;font:900 italic 104px/1 Roboto;letter-spacing:-5px;color:transparent;-webkit-text-stroke:3px #fff;margin-top:12px;white-space:nowrap}
+#upd .num i{display:block;font:800 14px var(--mono);font-style:normal;color:var(--go);letter-spacing:3px;margin-top:10px}
+#upd .cut{position:absolute;left:392px;right:-40px;top:0;bottom:0;transform:skewX(-10deg);background:linear-gradient(180deg,#ff8a1c,#d8232a);animation:cut .45s cubic-bezier(.2,.9,.2,1) both}
+@keyframes cut{from{transform:translateX(110%) skewX(-10deg)}}
+#upd .pap{position:absolute;left:10px;right:0;top:0;bottom:0;background:rgba(12,8,10,.96)}
+#upd .in{position:absolute;left:470px;right:52px;top:40px;bottom:34px;display:flex;flex-direction:column;animation:up .4s .25s both}
+#upd h3{font:900 italic 34px Roboto;letter-spacing:1px;margin-bottom:10px}#upd h3 em{color:#ff8a1c;font-style:italic}
+#upn{flex:1;overflow-y:auto;font:500 16px/1.45 Roboto;color:#eee;scrollbar-width:none}#upn::-webkit-scrollbar{display:none}
+#upn p{padding:9px 0 9px 30px;position:relative;border-bottom:1px solid rgba(255,255,255,.1)}#upn p::before{content:"";position:absolute;left:2px;top:16px;width:15px;height:9px;background:#ff8a1c;transform:skewX(-24deg)}
+#upn h4{font:900 italic 15px Roboto;letter-spacing:3px;color:var(--go);margin:14px 0 2px;text-transform:uppercase}
+#upb{height:7px;background:rgba(255,255,255,.14);transform:skewX(-24deg);margin:12px 0 6px;visibility:hidden}#upb div{height:100%;width:0;background:linear-gradient(90deg,#d8232a,#ffc23a)}
+#upt{height:18px;font:700 12px var(--mono);color:#ddd}
+#upk{display:flex;gap:14px;margin-top:8px;height:56px}
+#upk div{flex:1;transform:skewX(-10deg);display:flex;align-items:center;justify-content:center;font:900 italic 20px Roboto;letter-spacing:4px;background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.3)}
+#upk div.on{background:linear-gradient(180deg,#ffc23a,#ff7a1e 60%,#e0301e);border-color:#fff;color:#1a0607;box-shadow:6px 6px 0 #000}
 /* panel */
 #pn{position:absolute;left:64px;top:46px;width:960px;height:448px;z-index:50;display:none}#pn.show{display:block}
 #pn .art{position:absolute;left:0;top:0;width:290px;height:100%;overflow:hidden;border:3px solid var(--r);box-shadow:0 0 50px rgba(216,35,42,.6);transform-origin:left center}
@@ -313,6 +332,8 @@ body.inside .menu1{opacity:.45}
     <div class="bar"><span id="edtip">DRAG BUTTONS TO MOVE THEM</span><span class="bb" id="edreset">RESET</span><span class="bb p" id="edsave">SAVE</span></div></div>
   <div id="launch"><div class="wp"></div><div class="bl" id="blsv"></div><div class="fi c" style="font-family:Roboto;font-style:italic;font-weight:900;color:#ffb300">FIRE PRO</div><div class="tx" id="ltx">FIRE PRO · LOADING…</div></div>
   <div id="boot"><div style="text-align:center"><div style="font:italic 900 80px/.9 Roboto;color:#ffb300;-webkit-text-stroke:4px #8a0b10;paint-order:stroke;text-shadow:5px 5px 0 #000">FIRE PRO</div><div style="font:800 20px Roboto;letter-spacing:9px;color:#fff;margin-top:8px">WRESTLING WORLD</div></div><div class="k" style="margin-top:18px;font-size:12px;color:var(--go);letter-spacing:6px">ANDROID PORT · MADE BY SHADOW XAVIER</div></div>
+  <div id="upd"><div class="num"><small id="ups"></small><b id="upv"></b><i id="upz"></i></div><div class="cut"><div class="pap"></div></div>
+   <div class="in"><h3>WHAT'S <em>NEW</em></h3><div id="upn"></div><div id="upb"><div></div></div><div id="upt"></div><div id="upk"></div></div></div>
   <div id="toast"></div>
 </div>
 <script>
@@ -427,7 +448,7 @@ const PAGES={
    act('exportSave','Export save data','saves a .zip in Download','EXPORT'),
    act('importSave','Import save data','load a .zip (replaces current saves)','IMPORT',true),
    hdr('Diagnostics'),
-   tog('fastcode','Fast game code','turn off only if the game crashes'),
+   ...(call('updates')==='1'?[]:[tog('fastcode','Fast game code','turn off only if the game crashes')]),
    act('saveLogs','Save log','saves fpww_log.txt in Download','SAVE'),
    act('copyLogs','Copy log','','COPY'),
    act('clearLogs','Clear log','start fresh','CLEAR',true),
@@ -435,6 +456,7 @@ const PAGES={
    info('VERSION',()=>['v'+VERSION,1]),
    info('PACKAGE',()=>[PKG]),
    info('MADE BY',()=>['Shadow Xavier',1]),
+   ...(call('updates')==='1'?[act('checkUpdate','Check for updates','new versions from GitHub','CHECK')]:[]),
    act('openSite','volvisionmods.com','updates and new ports','OPEN'),
  ],extra:()=>`<div class="logbox" id="logbox">Loading…</div><div class="note">Play using your own copy of the game.</div>`},
 };
@@ -578,7 +600,7 @@ function doAct(fn){
    case 'copyLogs': { const t=$('logbox')?$('logbox').innerText:(call('getLogs')||''); if(call('copyText',t)===null){ try{navigator.clipboard.writeText(t)}catch(e){} } toast('Logs copied'); break; }
    case 'shareLogs': inApp('shareLogs','Share opens in the app'); break;
    case 'clearLogs': call('clearLogs'); setLogs(''); toast('Logs cleared'); break;
-   case 'checkUpdate': call('checkUpdate'); toast('Checking volvisionmods.com…'); break;
+   case 'checkUpdate': call('checkUpdate'); toast('Looking for updates…'); break;
    case 'openSite': if(call('openUrl','https://volvisionmods.com')===null) window.open('https://volvisionmods.com','_blank'); break;
   }
 }
@@ -644,6 +666,15 @@ window.onLogs=setLogs;
 window.say=t=>toast(t);
 window.onGameExit=()=>{ busy=false; $('launch').classList.remove('on'); SAVE=J(call('getSaveInfo'),SAVE); refreshHome(); };
 window.onBack=()=>back();
+/* ======================= updates ======================= */
+let UP=null;                                              /* {mode, version, notes, size, sel, busy} */
+const upText=t=>String(t).split(/\r?\n/).map(l=>l.trim()).filter(Boolean).map(l=>{ const s=l.replace(/^#+\s*|^[-*•]\s+/,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/`/g,''); return /^#/.test(l)?`<h4>${s}</h4>`:`<p>${s}</p>`; }).join('');
+const upKeys=()=>UP.busy?[]:UP.mode==='available'?[['UPDATE',()=>{ UP.busy=true; upDraw(); call('updateNow'); }],['LATER',()=>{ call('updateLater'); upClose(); }]]:[['LET\'S GO',upClose]];
+function upDraw(){ $('upk').innerHTML=''; upKeys().forEach((k,i)=>{ const d=document.createElement('div'); d.textContent=k[0]; if(i===UP.sel) d.className='on'; d.onclick=e=>{ e.stopPropagation(); k[1](); }; $('upk').appendChild(d); }); }
+function upClose(){ UP=null; $('upd').classList.remove('on'); }
+window.onUpdate=o=>{ UP=Object.assign({sel:0,busy:false},o); const a=o.mode==='available'; $('ups').textContent=a?'NEW VERSION':'UPDATED TO'; $('upv').textContent=o.version; $('upz').textContent=a?Math.round(o.size/1048576)+' MB':'YOUR SAVES ARE KEPT'; $('upn').innerHTML=upText(o.notes); $('upn').scrollTop=0; $('upb').style.visibility='hidden'; $('upt').textContent=''; $('upd').classList.add('on'); upDraw(); };
+window.onUpdateProgress=(p,t)=>{ if(!UP){ toast(t); return; } $('upt').textContent=t; $('upb').style.visibility=p<0?'hidden':'visible'; if(p>=0) $('upb').firstChild.style.width=p+'%'; else { UP.busy=false; upDraw(); } };
+function upKey(k){ if(UP.busy) return; const b=upKeys(); if(k==='ArrowLeft'||k==='ArrowRight') UP.sel=(UP.sel+1)%b.length; else if(k==='ArrowUp') $('upn').scrollTop-=60; else if(k==='ArrowDown') $('upn').scrollTop+=60; else if(k==='Enter'||k===' '){ b[UP.sel][1](); return; } else if(k==='Escape'){ b[b.length-1][1](); return; } upDraw(); }
 
 /* ======================= play ======================= */
 function play(){
@@ -656,13 +687,14 @@ function play(){
   const t=setInterval(()=>{ if(++k<msgs.length) $('ltx').textContent=msgs[k]; },600);
   setTimeout(()=>{ clearInterval(t); call('launchGame',SAVE&&SAVE.hasSave?'continue':'new'); if(DEMO){ busy=false; $('launch').classList.remove('on'); toast('Game launches in the app'); } },2000);
 }
-function back(){ if(edOpen){ closeEditor(true); return; } if(testMode){ testMode=false; drawRows(); return; } if(page) closePage(); else call('quit'); }
+function back(){ if(UP){ upKey('Escape'); return; } if(edOpen){ closeEditor(true); return; } if(testMode){ testMode=false; drawRows(); return; } if(page) closePage(); else call('quit'); }
 
 /* ======================= input ======================= */
 const KEYMAP={GamepadA:'Enter',GamepadB:'Escape',GamepadY:'y',GamepadX:'x',BrowserBack:'Escape',GoBack:'Escape'};
 document.addEventListener('keydown',e=>{
   if(busy) return;
   let k=KEYMAP[e.key]||e.key; if(k==='Backspace') k='Escape'; if(k==='Y') k='y'; if(k==='X') k='x';
+  if(UP){ e.preventDefault(); upKey(k); return; }
   if(edOpen){ e.preventDefault(); edKey(k); return; }
   if(testMode){ e.preventDefault(); const el=document.querySelector(`.padt [data-k="${k}"]`); if(el){ el.classList.add('on'); setTimeout(()=>el.classList.remove('on'),180); } const pl=$('padlast'); if(pl) pl.textContent='LAST: '+(e.key||k).toUpperCase()+' · Ⓑ TWICE TO EXIT'; if(navigator.vibrate) navigator.vibrate(20); if(k==='Escape'){ const now=Date.now(); if(now-lastB<900){ testMode=false; drawRows(); } lastB=now; } return; }
   if(k==='Escape'){ e.preventDefault(); back(); return; }
@@ -670,7 +702,7 @@ document.addEventListener('keydown',e=>{
   if(k==='ArrowLeft'||(arc()&&k==='ArrowUp')) sel(sIdx-1); else if(k==='ArrowRight'||(arc()&&k==='ArrowDown')) sel(sIdx+1); else if(k==='Enter'||k===' ') openPage(CARDS[sIdx].id,true); else if(k==='y') openPage('extras'); else if(k==='x') play(); else return;
   e.preventDefault();
 });
-document.addEventListener('click',e=>{ if(!page) return; const t=e.target; if(!t.isConnected) return; if(t.closest('#pn')||t.closest('.mi')||t.closest('.play1')||t.closest('#toast')||t.closest('.chip')) return; closePage(); });
+document.addEventListener('click',e=>{ if(!page||UP) return; const t=e.target; if(!t.isConnected) return; if(t.closest('#pn')||t.closest('.mi')||t.closest('.play1')||t.closest('#toast')||t.closest('.chip')) return; closePage(); });
 /* ======================= fire embers + clock + status ======================= */
 (function(){ if(matchMedia('(prefers-reduced-motion: reduce)').matches) return; const c=$('fx'),x=c.getContext('2d'),P=[];
  /* fire embers: glowing streaks that rise from the bottom and burn out */

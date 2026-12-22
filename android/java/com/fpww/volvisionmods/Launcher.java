@@ -46,6 +46,8 @@ public class Launcher extends Activity {
     private SharedPreferences prefs;
     private volatile String gamePath = "";
     private volatile boolean scanning;
+    /** the public APK (tools/android/build_apk.sh, PUBLIC=1): no game code inside, updates from GitHub. null otherwise */
+    private Updater updater;
 
     private File dataDir() { return new File(getExternalFilesDir(null), "data"); }
 
@@ -68,6 +70,12 @@ public class Launcher extends Activity {
             l.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(l);
         }
+        try (java.io.InputStream in = getAssets().open("public.txt")) {
+            updater = new Updater(this, new Updater.Page() {
+                @Override public void update(String json) { js("onUpdate(" + json + ")"); }
+                @Override public void progress(int percent, String text) { js("onUpdateProgress(" + percent + "," + JSONObject.quote(text) + ")"); }
+            });
+        } catch (IOException ignored) { }
         web = new WebView(this);
         web.setBackgroundColor(0xFF000000);
         web.getSettings().setJavaScriptEnabled(true);
@@ -81,6 +89,8 @@ public class Launcher extends Activity {
         setContentView(web);
         hideBars();
     }
+
+    @Override protected void onDestroy() { if (updater != null) updater.close(); super.onDestroy(); }
 
     @Override protected void onResume() {
         super.onResume();
@@ -209,6 +219,11 @@ public class Launcher extends Activity {
         @JavascriptInterface public String copyText(String t) { ui.post(Launcher.this::copyLog); return "1"; }
         @JavascriptInterface public void saveLog() { ui.post(Launcher.this::saveLog); }
         @JavascriptInterface public void openUrl(String u) { ui.post(() -> { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); } catch (Exception ignored) { } }); }
+        @JavascriptInterface public String updates() { return updater != null ? "1" : ""; }
+        @JavascriptInterface public void onLauncherReady() { ui.post(() -> { if (updater != null) updater.start(); }); }
+        @JavascriptInterface public void checkUpdate() { if (updater != null) updater.check(true); }
+        @JavascriptInterface public void updateNow() { ui.post(() -> { if (updater != null) updater.install(); }); }
+        @JavascriptInterface public void updateLater() { if (updater != null) updater.later(); }
         @JavascriptInterface public void quit() { ui.post(Launcher.this::finish); }
     }
 
@@ -301,7 +316,8 @@ public class Launcher extends Activity {
             w.write("USF_SCREEN=" + res + "\nUSF_FPS=" + number(prefs, "fps", 60) + "\nUSF_VOLUME=" + number(prefs, "volume", 100) + "\n");
             String compat = prefs.getString("s_compat", "auto");
             if (!compat.equals("auto")) w.write("USF_GPU_COMPAT=" + (compat.equals("on") ? 1 : 0) + "\n");
-            if (!on(prefs, "fastcode", true)) w.write("USF_JIT=0\n");
+            /* (the public APK translates all of the game's code on the phone: without that it would crawl) */
+            if (updater == null && !on(prefs, "fastcode", true)) w.write("USF_JIT=0\n");
         } catch (IOException e) { say("Cannot write the settings: " + e.getMessage()); return; }
         startActivity(new Intent(this, GameActivity.class).putExtra("game", gamePath).putExtra("data", dataDir().getAbsolutePath()));
     }

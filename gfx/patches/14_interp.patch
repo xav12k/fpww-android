@@ -353,20 +353,6 @@
  
        { // Port: the runtime's overlay at the screen's resolution (SetAndroidOverlay)
          std::lock_guard<dxvk::mutex> lock(g_overlayMutex);
---- a/src/dxvk/platform/dxvk_sdl2_exts.cpp
-+++ b/src/dxvk/platform/dxvk_sdl2_exts.cpp
-@@ -16,6 +16,11 @@
-     // No dummy window: Android allows only one SDL window, and SDL >= 2.0.8
-     // accepts a null window here.
-     Uint32 extensionCount = 0;
-+#ifndef __ANDROID__
-+    // Port (USFIV, a Linux build of this DXVK for tests): SDL wants its Vulkan library loaded first there
-+    if (!SDL_WasInit(SDL_INIT_VIDEO)) SDL_InitSubSystem(SDL_INIT_VIDEO);
-+    SDL_Vulkan_LoadLibrary(nullptr);
-+#endif
-     char const* const* extensions = SDL_Vulkan_GetInstanceExtensions(&extensionCount);
-     if (!extensions)
-       throw DxvkError(str::format("SDL3 WSI: Failed to get instance extensions. ", SDL_GetError()));
 --- /dev/null
 +++ b/src/dxvk/shaders/dxvk_interp_luma.frag
 @@ -0,0 +1,23 @@

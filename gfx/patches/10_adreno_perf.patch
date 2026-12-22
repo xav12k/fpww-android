@@ -4,14 +4,6 @@ buffers at the game's size so the display scales them (DXVK_HWC_SIZE, set by the
 barriers between passes (DXVK_FRAG_BARRIERS), no blending on formats that cannot blend, and analysis switches
 (DXVK_FRAMELOG, DXVK_PASSTIME, DXVK_PASSSEQ, DXVK_SKIP_STRETCH). Apply with patch -p1 inside private/deps/dxvk-mobile.
 
---- a/CMakeLists.txt
-+++ b/CMakeLists.txt
-@@ -133,4 +133,4 @@
-     DXVK_WSI_SDL2 DXVK_PLATFORM_LINUX _FILE_OFFSET_BITS=64)
- target_compile_options(dxvk_d3d9 PRIVATE -O2 "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cstdint>" "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cstring>"
-     -Wno-deprecated-declarations -Wno-everything -fvisibility=default)
--target_link_libraries(dxvk_d3d9 PRIVATE ${SDL3_LIBRARY} $<$<BOOL:${ANDROID}>:vulkan> $<$<BOOL:${ANDROID}>:log> dl $<$<NOT:$<BOOL:${ANDROID}>>:pthread>)
-+target_link_libraries(dxvk_d3d9 PRIVATE ${SDL3_LIBRARY} $<$<BOOL:${ANDROID}>:vulkan> $<$<BOOL:${ANDROID}>:log> $<$<BOOL:${ANDROID}>:android> dl $<$<NOT:$<BOOL:${ANDROID}>>:pthread>)
 --- a/src/d3d9/d3d9_common_texture.cpp
 +++ b/src/d3d9/d3d9_common_texture.cpp
 @@ -222,7 +222,9 @@
@@ -534,35 +526,3 @@ barriers between passes (DXVK_FRAG_BARRIERS), no blending on formats that cannot
 +  }
 +
  }
---- a/src/wsi/sdl2/wsi_presenter_sdl2.cpp
-+++ b/src/wsi/sdl2/wsi_presenter_sdl2.cpp
-@@ -22,6 +22,12 @@
- }
- #endif
- 
-+#ifdef __ANDROID__
-+#include <android/native_window.h>
-+#include <cstdio>
-+#include <cstdlib>
-+#endif
-+
- namespace dxvk::wsi {
- 
-   VkResult createSurface(
-\ No newline at end of file
-@@ -46,6 +52,14 @@
-       void* nw = nativeWindowOf(hWindow);
-       if (!nw)
-         return VK_ERROR_SURFACE_LOST_KHR;
-+      // Port (Rayman Origins PC, Android): DXVK_HWC_SIZE=<w>x<h> (the runtime sets it to the game's resolution when
-+      // its touch controls are on a layer of their own): the window's buffers at that size, so the display hardware
-+      // enlarges the picture to the screen instead of the GPU's present blit. Galaxy Tab S6 Lite, 720 lines: 49.7 -> 56 fps.
-+      if (const char* g = std::getenv("DXVK_HWC_SIZE")) {
-+        int w = 0, h = 0;
-+        if (std::sscanf(g, "%dx%d", &w, &h) == 2 && w > 0 && h > 0)
-+          ANativeWindow_setBuffersGeometry(reinterpret_cast<ANativeWindow*>(nw), w, h, 0);
-+      }
-       auto create = reinterpret_cast<PFN_CreateAndroidSurface>(vki->sym("vkCreateAndroidSurfaceKHR"));
-       if (!create)
-         return VK_ERROR_EXTENSION_NOT_PRESENT;
-\ No newline at end of file

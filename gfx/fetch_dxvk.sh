@@ -13,4 +13,5 @@ rm -rf "$OUT"; mkdir -p "$(dirname "$OUT")"
 mv "$T/r/android/app/jni/dxvk" "$OUT"
 rm -rf "$T"
 for p in "$HERE"/patches/*.patch; do [ -e "$p" ] && patch -s -p1 -d "$OUT" < "$p"; done
+cp "$HERE"/generated/*.h "$OUT/generated/"      # the shaders the patches add: glslangValidator -V --vn <name>
 echo "DXVK source in $OUT"

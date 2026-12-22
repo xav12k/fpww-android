@@ -251,17 +251,21 @@ class FuncLifter:
         REG = {X.X86_REG_EAX: 0, X.X86_REG_ECX: 1, X.X86_REG_EDX: 2, X.X86_REG_EBX: 3, X.X86_REG_EBP: 5, X.X86_REG_ESI: 6,
                X.X86_REG_EDI: 7}
         ESP = X.X86_REG_ESP
-        work, seen, steps = [(start, ("R",), frozenset(), False, False, None)], set(), 0
+        work, seen, steps, last = [(start, ("R",), frozenset(), False, False, None, None)], set(), 0, None
         while work and steps < 4000:
-            a, st, hold, gone, unk, frame = work.pop()
+            a, st, hold, gone, unk, frame, first = work.pop()
             while a in code and a not in seen and steps < 4000:
                 steps += 1
                 seen.add(a)
                 ins = code[a]
                 m, ops, nxt = ins.mnemonic, ins.operands, a + ins.size
                 reg0 = ops[0].reg if ops and ops[0].type == X.X86_OP_REG else None
+                eax_imm, last = (last[1] if last and last[0] == a else None), None
+                if m == "mov" and reg0 == X.X86_REG_EAX and ops[1].type == X.X86_OP_IMM:
+                    last = (nxt, ops[1].imm & 0xFFFFFFFF)
                 if m == "push":
-                    st = st + (("R",) if ops[0].type == X.X86_OP_REG and REG.get(ops[0].reg) in hold else ("?",))
+                    r = REG.get(ops[0].reg) if ops[0].type == X.X86_OP_REG else None
+                    st = st + (("R",) if r is not None and r in hold else (("F", frame),) if r == 5 and frame else ("?",))
                 elif m == "pop":
                     v = st[-1] if st else "?"
                     st = st[:-1]
@@ -274,7 +278,7 @@ class FuncLifter:
                         if reg0 == ESP:
                             st, unk = (), True
                     if REG.get(reg0) == 5:
-                        frame = None
+                        frame = v[1] if isinstance(v, tuple) else None
                 elif m in ("add", "sub") and REG.get(reg0) == 5 and frame and ops[1].type == X.X86_OP_IMM:
                     k = ((ops[1].imm + 0x80000000) & 0xFFFFFFFF) - 0x80000000
                     frame = (frame[0], frame[1] + (k if m == "sub" else -k))
@@ -297,6 +301,7 @@ class FuncLifter:
                     frame = (st, 4 * (len(st) - 1))
                     hold = hold - {5}
                 elif m == "leave" or (m == "mov" and reg0 == ESP and ops[1].type == X.X86_OP_REG and ops[1].reg == X.X86_REG_EBP):
+                    frame = frame or first                 # ebp was used for something else meanwhile and restored
                     if frame is None:                      # a frame made by someone else: a piece of a function
                         st, unk, gone = (), True, True
                     elif frame[1] < 0 or frame[1] % 4 or 1 + frame[1] // 4 > len(frame[0]):
@@ -305,10 +310,10 @@ class FuncLifter:
                         st, unk = frame[0][:1 + frame[1] // 4], False
                     if m == "leave":
                         st, frame = st[:-1], None
-                elif m == "mov" and reg0 in REG and ops[1].type == X.X86_OP_MEM and ops[1].mem.base == ESP and \
+                elif m == "mov" and not unk and reg0 in REG and ops[1].type == X.X86_OP_MEM and ops[1].mem.base == ESP and \
                         ops[1].mem.index == 0 and ops[1].mem.disp % 4 == 0 and 0 <= ops[1].mem.disp // 4 < len(st):
                     hold = hold | {REG[reg0]} if st[-1 - ops[1].mem.disp // 4] == "R" else hold - {REG[reg0]}
-                elif m == "mov" and ops[0].type == X.X86_OP_MEM and ops[0].mem.base == ESP and ops[0].mem.index == 0 and \
+                elif m == "mov" and not unk and ops[0].type == X.X86_OP_MEM and ops[0].mem.base == ESP and ops[0].mem.index == 0 and \
                         ops[0].size == 4 and ops[0].mem.disp % 4 == 0 and 0 <= ops[0].mem.disp // 4 < len(st):
                     k = len(st) - 1 - ops[0].mem.disp // 4
                     new = "R" if ops[1].type == X.X86_OP_REG and REG.get(ops[1].reg) in hold else "?"
@@ -326,6 +331,10 @@ class FuncLifter:
                         st = st + ("?",)                       # call $+5
                     elif ops[0].type == X.X86_OP_IMM and (ops[0].imm & 0xFFFFFFFF) in self.noreturn:
                         break
+                    elif ops[0].type == X.X86_OP_IMM and self.moves_stack(ops[0].imm & 0xFFFFFFFF):
+                        n = eax_imm if eax_imm is not None and eax_imm < 65536 else None      # mov eax, n; call _chkstk
+                        st, unk = (st + ("?",) * (n // 4), unk) if n is not None else ((), True)
+                        hold = hold - {0, 1, 2}
                     else:
                         hold, unk = hold - {0, 1, 2}, True
                         if frame is None and ops[0].type == X.X86_OP_IMM and self.makes_frame(ops[0].imm & 0xFFFFFFFF):
@@ -343,12 +352,12 @@ class FuncLifter:
                     elif gone and a not in self.tables:
                         return True
                     elif a in self.tables:
-                        work.extend((t, st, hold, gone, unk, frame) for t in self.tables[a].targets)
+                        work.extend((t, st, hold, gone, unk, frame, first) for t in self.tables[a].targets if abs(t - a) < 0x10000)
                     break
                 elif m in JCC or m in ("loop", "loope", "loopne", "jecxz"):
                     t = ops[0].imm & 0xFFFFFFFF
                     if t in code:
-                        work.append((t, st, hold, gone, unk, frame))
+                        work.append((t, st, hold, gone, unk, frame, first))
                 elif m in ("int3", "ud2", "hlt"):
                     break
                 elif m in ("pushal", "pushaw", "popal", "popaw", "pushfd", "popfd", "enter"):
@@ -370,10 +379,29 @@ class FuncLifter:
                         hold = hold - {REG[reg0]}
                         if REG[reg0] == 5:
                             frame = None
+                first = first or frame
                 a = nxt
         return False
 
-    FRAMES = {}
+    FRAMES, MOVES = {}, {}
+
+    def moves_stack(self, a):
+        """_chkstk / _alloca_probe: returns with esp lowered by eax"""
+        if a not in self.MOVES:
+            self.MOVES[a], at = False, a
+            try:
+                for _ in range(24):
+                    ins = self.decode(at)
+                    at += ins.size
+                    if ins.mnemonic == "xchg" and any(o.type == X.X86_OP_REG and o.reg == X.X86_REG_ESP for o in ins.operands):
+                        self.MOVES[a] = True
+                    if ins.mnemonic in ("call", "ret", "retn") or ins.mnemonic == "jmp" and ins.operands[0].type != X.X86_OP_IMM:
+                        break
+                    if ins.mnemonic == "jmp":
+                        at = ins.operands[0].imm & 0xFFFFFFFF
+            except (Unsupported, ValueError, IndexError):
+                pass
+        return self.MOVES[a]
 
     def makes_frame(self, a):
         """a prologue helper of the C++ runtime: returns with ebp pointing into its caller's new frame"""
@@ -453,6 +481,8 @@ def main():
             cur.append(fl.lift())
             lifted += 1
             info[s] = (fl.kind, fl.calls, fl.tails, fl.drops_return, len(chunks), len(cur) - 1)
+            if a.only:
+                print("%08X %s%s" % (s, fl.kind or "plain", ", ends elsewhere" if fl.drops_return else ""))
             for why in fl.partial:
                 reasons["(one instruction) " + why] += 1
         except (Unsupported, KeyError, IndexError, ValueError, TypeError, AttributeError) as e:

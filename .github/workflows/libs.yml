@@ -1,0 +1,25 @@
+name: libs
+# Everything of the port that contains nothing of the game, built for Android arm64: SDL3, DXVK, libadrenotools, our runtime.
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  libs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ninja-build > /dev/null
+          echo "NDK=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
+      - name: Build
+        run: sh tools/android/build_libs.sh out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          T=libs-${{ github.run_number }}
+          tar czf $T.tar.gz -C out .
+          gh release create $T $T.tar.gz --title "Android libraries ${{ github.run_number }}" --notes "SDL3, DXVK, libadrenotools and the runtime for arm64 ($(git log --oneline -1)). No game content." --prerelease

@@ -7,8 +7,13 @@
 
 #include <windows.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
+#ifdef __ANDROID__
+#include <android/native_window.h>
+#endif
 
 #include "src/dxvk/dxvk_platform_exts.h"
 #include "src/util/log/log.h"
@@ -68,7 +73,34 @@ namespace dxvk::wsi {
   bool getCurrentDisplayMode(HMONITOR, WsiMode* p) { return mode(p); }
   bool getDesktopDisplayMode(HMONITOR, WsiMode* p) { return mode(p); }
 
+#ifdef __ANDROID__
+  struct AndroidSurfaceInfo { VkStructureType sType; const void* pNext; VkFlags flags; void* window; };
+  typedef VkResult (VKAPI_PTR *PFN_AndroidSurface)(VkInstance, const AndroidSurfaceInfo*, const VkAllocationCallbacks*, VkSurfaceKHR*);
+
+  // the window's ANativeWindow; none while the app is in the background, another one when it comes back
+  void* nativeWindowOf(HWND hWindow) {
+    return hWindow ? SDL_GetPointerProperty(SDL_GetWindowProperties(sdl(hWindow)), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr) : nullptr;
+  }
+#else
+  void* nativeWindowOf(HWND) { return nullptr; }
+#endif
+
   VkResult createSurface(HWND hWindow, const Rc<vk::InstanceFn>& vki, VkSurfaceKHR* pSurface) {
+#ifdef __ANDROID__
+    // through this instance's own vkCreateAndroidSurfaceKHR: SDL's comes from the system's libvulkan, not from a driver
+    // the player chose
+    void* nw = nativeWindowOf(hWindow);
+    if (!nw) return VK_ERROR_SURFACE_LOST_KHR;
+    if (const char* g = std::getenv("DXVK_HWC_SIZE")) {       // buffers at the game's size: the display enlarges them
+      int w = 0, h = 0;
+      if (std::sscanf(g, "%dx%d", &w, &h) == 2 && w > 0 && h > 0)
+        ANativeWindow_setBuffersGeometry(reinterpret_cast<ANativeWindow*>(nw), w, h, 0);
+    }
+    auto create = reinterpret_cast<PFN_AndroidSurface>(vki->sym("vkCreateAndroidSurfaceKHR"));
+    if (!create) return VK_ERROR_EXTENSION_NOT_PRESENT;
+    AndroidSurfaceInfo info = { VkStructureType(1000008000), nullptr, 0, nw };
+    return create(vki->instance(), &info, nullptr, pSurface);
+#endif
     if (SDL_Vulkan_CreateSurface(sdl(hWindow), vki->instance(), nullptr, pSurface)) return VK_SUCCESS;
     Logger::err(str::format("SDL_Vulkan_CreateSurface: ", SDL_GetError()));
     return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -82,6 +114,7 @@ namespace dxvk {
   std::string_view DxvkPlatformExts::getName() { return "SDL3 WSI"; }
   DxvkNameSet DxvkPlatformExts::getInstanceExtensions() {
     Uint32 n = 0;
+    if (!SDL_WasInit(SDL_INIT_VIDEO)) SDL_InitSubSystem(SDL_INIT_VIDEO);
     if (!SDL_Vulkan_LoadLibrary(nullptr)) throw DxvkError(str::format("SDL3 WSI: ", SDL_GetError()));
     const char* const* e = SDL_Vulkan_GetInstanceExtensions(&n);
     if (!e) throw DxvkError(str::format("SDL3 WSI: ", SDL_GetError()));

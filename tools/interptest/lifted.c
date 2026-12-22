@@ -36,9 +36,11 @@ static void (*fn_at(uint32_t a))(CPU *) {
     while (lo < hi) { unsigned m = (lo + hi) / 2; if (TABLE[m].addr < a) lo = m + 1; else hi = m; }
     return lo < TABLE_COUNT && TABLE[lo].addr == a ? TABLE[lo].fn : NULL;
 }
-int usf_is_native(uint32_t t) { return (t >= THUNK_BASE && t < THUNK_BASE + THUNK_SIZE) || (lifted_mode && fn_at(t)); }
-void usf_native_call(CPU *c, uint32_t t) { if (t >= THUNK_BASE && t < THUNK_BASE + THUNK_SIZE) stop(S_WINDOWS); fn_at(t)(c); }
 static uint32_t text_lo, text_hi;
+int usf_is_native(uint32_t t) {
+    if ((t < text_lo || t >= text_hi) && (t < THUNK_BASE || t >= THUNK_BASE + THUNK_SIZE)) stop(S_FAULT);  /* random data as code */
+    return (t >= THUNK_BASE && t < THUNK_BASE + THUNK_SIZE) || (lifted_mode && fn_at(t)); }
+void usf_native_call(CPU *c, uint32_t t) { if (t >= THUNK_BASE && t < THUNK_BASE + THUNK_SIZE) stop(S_WINDOWS); fn_at(t)(c); }
 void usf_icall(CPU *c, uint32_t t) {
     if (t >= THUNK_BASE && t < THUNK_BASE + THUNK_SIZE) stop(S_WINDOWS);
     if (t < text_lo || t >= text_hi) stop(S_FAULT);
@@ -48,7 +50,9 @@ void usf_icall(CPU *c, uint32_t t) {
 void usf_unknown(CPU *c, uint32_t at, const char *why) { (void)c; (void)at; (void)why; stop(S_UNKNOWN); abort(); }
 void usf_cpuid(CPU *c, uint32_t *a, uint32_t *b, uint32_t *d, uint32_t *e) { (void)c; *a = 1; *b = *d = *e = 0; }
 void usf_crash_report(CPU *c, int s, void *a) { (void)c; (void)s; (void)a; stop(S_FAULT); }
-uint32_t usf_exception(CPU *c, uint32_t code, uint32_t eip, uint32_t fl, uint32_t n, const uint32_t *info) { (void)c; (void)code; (void)eip; (void)fl; (void)n; (void)info; stop(S_EXC); return 0; }
+uint32_t usf_exception(CPU *c, uint32_t code, uint32_t eip, uint32_t fl, uint32_t n, const uint32_t *info) { (void)c; (void)fl; (void)n; (void)info;
+    if (lifted_mode && getenv("LIFTED_LOG")) fprintf(stderr, "exception %08x at %08x\n", code, eip);
+    stop(S_EXC); return 0; }
 char *usf_getenv(const char *n) { return getenv(n); }
 int usf_setenv(const char *n, const char *v, int o) { return setenv(n, v, o); }
 static void on_alarm(int s) { (void)s; stop(S_TIME); }

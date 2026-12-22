@@ -979,6 +979,7 @@ static void interp_frame(CPU *c, uint32_t target, uint32_t entry, void (*body)(C
 void usf_interp(CPU *c, uint32_t target) { interp_frame(c, target, c->esp, NULL); }
 void usf_guarded(CPU *c, void (*body)(CPU *)) { interp_frame(c, 0, c->esp, body); }
 void usf_jump(CPU *c, uint32_t target, uint32_t esp0) {
+    if (c->esp > esp0 && target == R32(esp0)) return;          /* pop ecx; ...; jmp ecx: a return */
     if (c->esp > esp0 + 64u) usf_goto_guest(c, target);        /* leaves this function's frame */
     if (usf_is_native(target)) usf_native_call(c, target);     /* a tail call */
     else interp_frame(c, target, esp0, NULL);

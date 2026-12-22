@@ -70,6 +70,8 @@ class FuncLifter:
         self.partial = []
         self.uses_esp0 = False
         self.kind = ""
+        self.calls, self.tails = set(), set()      # functions called and jumped to
+        self.drops_return = False                  # returns to its caller's caller, or somewhere else (see returns_elsewhere)
 
     def decode(self, a):
         off = a - self.img.text_start
@@ -78,6 +80,7 @@ class FuncLifter:
         raise Unsupported("undecodable at %08X" % a)
 
     def tail(self, t):
+        self.tails.add(t)
         return "{ %s %s(c); return; }" % (SYNC, fname(t))
 
     def goto(self, t):
@@ -85,6 +88,7 @@ class FuncLifter:
             return "goto L_%08X;" % t
         if t in self.starts:
             return self.tail(t)
+        self.tails.add(t)
         return self.leave(t)
 
     def leave(self, t):
@@ -136,6 +140,7 @@ class FuncLifter:
                 t = op.imm & 0xFFFFFFFF
                 if t == nxt:                                        # call $+5: pushes its own address (get EIP)
                     return [push]
+                self.calls.add(t)
                 after = " " + self.leave(nxt) if t in self.noreturn else ""
                 if t in self.starts:
                     return ["%s %s %s(c); %s%s" % (push, SYNC, fname(t), LOAD, after)]
@@ -208,6 +213,7 @@ class FuncLifter:
                         body.append("    " + self.tail(nxt))
                     else:
                         body.append("    " + self.leave(nxt))
+        self.drops_return = self.returns_elsewhere({i.address: i for i in decoded}, f.start)
         guarded = any(self.touches_seh(ins) for ins in decoded)
         if guarded:
             self.kind = "guarded"
@@ -236,6 +242,161 @@ class FuncLifter:
                     and op.mem.disp == 0:
                 return True
         return False
+
+    def returns_elsewhere(self, code, start):
+        """Hand-written helpers of the C library take their own return address off the stack and leave their caller too
+        (pop eax; jmp ...), or push an address and "return" to it. As a C function they would come back to the caller.
+        Follows the return address (R) through registers and the stack from the entry; true when a path ends elsewhere.
+        After a call the depth is only an upper bound (the callee may pop), so nothing is concluded from it alone."""
+        REG = {X.X86_REG_EAX: 0, X.X86_REG_ECX: 1, X.X86_REG_EDX: 2, X.X86_REG_EBX: 3, X.X86_REG_EBP: 5, X.X86_REG_ESI: 6,
+               X.X86_REG_EDI: 7}
+        ESP = X.X86_REG_ESP
+        work, seen, steps = [(start, ("R",), frozenset(), False, False, None)], set(), 0
+        while work and steps < 4000:
+            a, st, hold, gone, unk, frame = work.pop()
+            while a in code and a not in seen and steps < 4000:
+                steps += 1
+                seen.add(a)
+                ins = code[a]
+                m, ops, nxt = ins.mnemonic, ins.operands, a + ins.size
+                reg0 = ops[0].reg if ops and ops[0].type == X.X86_OP_REG else None
+                if m == "push":
+                    st = st + (("R",) if ops[0].type == X.X86_OP_REG and REG.get(ops[0].reg) in hold else ("?",))
+                elif m == "pop":
+                    v = st[-1] if st else "?"
+                    st = st[:-1]
+                    if v == "R":
+                        gone = True
+                        if REG.get(reg0) is not None:
+                            hold = hold | {REG[reg0]}
+                    else:
+                        hold = hold - {REG.get(reg0)}
+                        if reg0 == ESP:
+                            st, unk = (), True
+                    if REG.get(reg0) == 5:
+                        frame = None
+                elif m in ("add", "sub") and REG.get(reg0) == 5 and frame and ops[1].type == X.X86_OP_IMM:
+                    k = ((ops[1].imm + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                    frame = (frame[0], frame[1] + (k if m == "sub" else -k))
+                    hold = hold - {5}
+                elif m == "lea" and REG.get(reg0) == 5 and ops[1].mem.base == ESP and ops[1].mem.index == 0:
+                    frame = (st, 4 * (len(st) - 1) - ops[1].mem.disp)          # ebp = entry esp - this
+                    hold = hold - {5}
+                elif m in ("add", "sub") and reg0 == ESP and ops[1].type == X.X86_OP_IMM:
+                    n = ops[1].imm if m == "sub" else -ops[1].imm
+                    n = ((n + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                    if n >= 0 and n < 65536:
+                        st = st + ("?",) * (n // 4)
+                    elif n < 0:
+                        k = min(-n // 4, len(st))
+                        gone = gone or ("R" in st[len(st) - k:])
+                        st = st[:len(st) - k]
+                    else:
+                        st, unk = (), True
+                elif m == "mov" and reg0 == X.X86_REG_EBP and ops[1].type == X.X86_OP_REG and ops[1].reg == ESP:
+                    frame = (st, 4 * (len(st) - 1))
+                    hold = hold - {5}
+                elif m == "leave" or (m == "mov" and reg0 == ESP and ops[1].type == X.X86_OP_REG and ops[1].reg == X.X86_REG_EBP):
+                    if frame is None:                      # a frame made by someone else: a piece of a function
+                        st, unk, gone = (), True, True
+                    elif frame[1] < 0 or frame[1] % 4 or 1 + frame[1] // 4 > len(frame[0]):
+                        st, unk = (), True
+                    else:
+                        st, unk = frame[0][:1 + frame[1] // 4], False
+                    if m == "leave":
+                        st, frame = st[:-1], None
+                elif m == "mov" and reg0 in REG and ops[1].type == X.X86_OP_MEM and ops[1].mem.base == ESP and \
+                        ops[1].mem.index == 0 and ops[1].mem.disp % 4 == 0 and 0 <= ops[1].mem.disp // 4 < len(st):
+                    hold = hold | {REG[reg0]} if st[-1 - ops[1].mem.disp // 4] == "R" else hold - {REG[reg0]}
+                elif m == "mov" and ops[0].type == X.X86_OP_MEM and ops[0].mem.base == ESP and ops[0].mem.index == 0 and \
+                        ops[0].size == 4 and ops[0].mem.disp % 4 == 0 and 0 <= ops[0].mem.disp // 4 < len(st):
+                    k = len(st) - 1 - ops[0].mem.disp // 4
+                    new = "R" if ops[1].type == X.X86_OP_REG and REG.get(ops[1].reg) in hold else "?"
+                    st = st[:k] + (new,) + st[k + 1:]
+                elif m == "mov" and reg0 in REG and ops[1].type == X.X86_OP_REG:
+                    hold = hold | {REG[reg0]} if REG.get(ops[1].reg) in hold else hold - {REG[reg0]}
+                elif m in ("ret", "retn", "repz ret", "rep ret", "repz retn"):
+                    if st and st[-1] == "R":
+                        break
+                    if gone or (st and not unk):
+                        return True
+                    break
+                elif m == "call":
+                    if ops[0].type == X.X86_OP_IMM and (ops[0].imm & 0xFFFFFFFF) == nxt:
+                        st = st + ("?",)                       # call $+5
+                    elif ops[0].type == X.X86_OP_IMM and (ops[0].imm & 0xFFFFFFFF) in self.noreturn:
+                        break
+                    else:
+                        hold, unk = hold - {0, 1, 2}, True
+                        if frame is None and ops[0].type == X.X86_OP_IMM and self.makes_frame(ops[0].imm & 0xFFFFFFFF):
+                            frame = ((), 0)                    # __EH_prolog and friends: ebp is set for the caller
+                elif m == "jmp":
+                    if ops[0].type == X.X86_OP_IMM:
+                        t = ops[0].imm & 0xFFFFFFFF
+                        if t in code:
+                            a = t
+                            continue
+                        if gone and not (st and st[-1] == "R"):
+                            return True
+                    elif ops[0].type == X.X86_OP_REG and REG.get(ops[0].reg) in hold:
+                        pass                                   # jumps to its return address: a return
+                    elif gone and a not in self.tables:
+                        return True
+                    elif a in self.tables:
+                        work.extend((t, st, hold, gone, unk, frame) for t in self.tables[a].targets)
+                    break
+                elif m in JCC or m in ("loop", "loope", "loopne", "jecxz"):
+                    t = ops[0].imm & 0xFFFFFFFF
+                    if t in code:
+                        work.append((t, st, hold, gone, unk, frame))
+                elif m in ("int3", "ud2", "hlt"):
+                    break
+                elif m in ("pushal", "pushaw", "popal", "popaw", "pushfd", "popfd", "enter"):
+                    if m == "pushfd":
+                        st = st + ("?",)
+                    elif m == "popfd":
+                        st = st[:-1]
+                    elif m == "pushal":
+                        st = st + ("?",) * 8
+                    elif m == "popal":
+                        st = st[:-8]
+                    else:
+                        st, unk = (), True
+                else:
+                    if any(op.type == X.X86_OP_REG and op.reg == ESP and (i == 0 or m == "xchg") for i, op in enumerate(ops)) \
+                            and m not in ("cmp", "test"):
+                        st, unk = (), True                     # any other change of esp (alignment, xchg)
+                    if reg0 in REG and m not in ("cmp", "test"):
+                        hold = hold - {REG[reg0]}
+                        if REG[reg0] == 5:
+                            frame = None
+                a = nxt
+        return False
+
+    FRAMES = {}
+
+    def makes_frame(self, a):
+        """a prologue helper of the C++ runtime: returns with ebp pointing into its caller's new frame"""
+        if a not in self.FRAMES:
+            made, at = False, a
+            try:
+                for _ in range(48):
+                    ins = self.decode(at)
+                    at += ins.size
+                    ops = ins.operands
+                    if ins.mnemonic in ("ret", "retn", "leave") or ins.mnemonic == "pop" and ops[0].reg == X.X86_REG_EBP or \
+                            ins.mnemonic in JCC or ins.mnemonic == "call":
+                        break
+                    if ins.mnemonic in ("lea", "mov") and ops[0].type == X.X86_OP_REG and ops[0].reg == X.X86_REG_EBP:
+                        made = True
+                    if ins.mnemonic == "jmp":
+                        if ops[0].type != X.X86_OP_IMM:
+                            break
+                        at = ops[0].imm & 0xFFFFFFFF
+                self.FRAMES[a] = made and ins.mnemonic in ("ret", "retn")
+            except (Unsupported, ValueError, IndexError):
+                self.FRAMES[a] = False
+        return self.FRAMES[a]
 
     @staticmethod
     def switches_stack(decoded):
@@ -274,6 +435,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     reasons, lifted, failed, chunks = collections.Counter(), 0, [], []
     kinds = collections.Counter()
+    info = {}
     cur = []
     for s in todo:
         i = bisect.bisect_right(nexts, s)
@@ -290,7 +452,7 @@ def main():
             fl = FuncLifter(img, md, f, starts, noreturn)
             cur.append(fl.lift())
             lifted += 1
-            kinds[fl.kind or "plain"] += 1
+            info[s] = (fl.kind, fl.calls, fl.tails, fl.drops_return, len(chunks), len(cur) - 1)
             for why in fl.partial:
                 reasons["(one instruction) " + why] += 1
         except (Unsupported, KeyError, IndexError, ValueError, TypeError, AttributeError) as e:
@@ -304,6 +466,24 @@ def main():
             cur = []
     if cur:
         chunks.append(cur)
+    # helpers that do not return to their caller (and what jumps to them), then every function that calls one: together
+    # they run in the interpreter, which follows the stack like the CPU; the helpers are left out of the table
+    called = set().union(*(i[1] for i in info.values())) if info else set()
+    elsewhere = {s for s, i in info.items() if i[3] and s in called}     # not pieces that are only jumped to (epilogues)
+    while True:
+        more = {s for s, i in info.items() if s not in elsewhere and i[2] & elsewhere}
+        if not more:
+            break
+        elsewhere |= more
+    callers = {s for s, i in info.items() if s not in elsewhere and i[1] & elsewhere}
+    for s in elsewhere | callers:
+        kind, _, _, _, ch, k = info[s]
+        chunks[ch][k] = "void %s(CPU *c) { usf_interp(c, %s); }   /* %s */\n" % (
+            fname(s), hexu(s), "does not return to its caller" if s in elsewhere else "calls a function that may not return here")
+    for s, i in info.items():
+        kinds["returns elsewhere" if s in elsewhere else "calls such a function" if s in callers else i[0] or "plain"] += 1
+    if elsewhere:
+        print("return elsewhere: " + " ".join("%08X" % s for s in sorted(elsewhere)[:60]))
     keep = {"lifted_%03d.c" % n for n in range(len(chunks))}
     for old in os.listdir(a.out):                  # files of a previous lift with more chunks would define twice
         if old.startswith("lifted_") and old[7:10].isdigit() and old.endswith(".c") and old not in keep:
@@ -314,8 +494,12 @@ def main():
         fh.write("#pragma once\n#include \"usf/cpu.h\"\n" + "".join("void %s(CPU *c);\n" % fname(s) for s in sorted(starts)))
     with open(os.path.join(a.out, "lifted_table.c"), "w") as fh:
         fh.write('#include "lifted.h"\n#include "usf/table.h"\nconst USFEntry %s[] = {\n' % a.table)
-        fh.write("".join("    {%s, %s},\n" % (hexu(s), fname(s)) for s in sorted(starts)))
-        fh.write("};\nconst unsigned %s_count = %d;\n" % (a.table, len(starts)))
+        # not in the table: helpers that leave their caller, and pieces of functions that take more off the stack than they
+        # put there (they are only jumped to; the interpreter runs them itself and sees where they return to)
+        entries = sorted(starts - elsewhere - {s for s, i in info.items() if i[3]})
+        fh.write("".join("    {%s, %s},\n" % (hexu(s), fname(s)) for s in entries))
+        fh.write("};\nconst unsigned %s_count = %d;\n" % (a.table, len(entries)))
+        print("table: %d entries of %d functions" % (len(entries), len(starts)))
     with open(os.path.join(a.out, "census.json"), "w") as fh:
         json.dump({"lifted": lifted, "failed": len(failed), "reasons": reasons.most_common(),
                    "failed_list": [[hex(s), w] for s, w in failed]}, fh, indent=1)

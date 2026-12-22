@@ -186,3 +186,12 @@ S("xinput1_3.dll", XInputGetCapabilities, 3) S("xinput1_3.dll", XInputGetState, 
 S("xinput1_3.dll", XInputEnable, 1) S("xinput1_3.dll", XInputGetBatteryInformation, 3)
 S("xinput9_1_0.dll", XInputGetCapabilities, 3) S("xinput9_1_0.dll", XInputGetState, 2) S("xinput9_1_0.dll", XInputSetState, 2)
 S("d3d9.dll", Direct3DCreate9, 1)
+
+/* looked up by the game's C# code */
+S("setupapi.dll", SetupDiGetClassDevsA, 4) S("setupapi.dll", SetupDiGetClassDevsW, 4) S("setupapi.dll", SetupDiEnumDeviceInterfaces, 5)
+S("setupapi.dll", SetupDiEnumDeviceInfo, 3) S("setupapi.dll", SetupDiDestroyDeviceInfoList, 1)
+S("setupapi.dll", SetupDiGetDeviceInterfaceDetailA, 6) S("setupapi.dll", SetupDiGetDeviceInterfaceDetailW, 6)
+S("setupapi.dll", SetupDiGetDeviceRegistryPropertyA, 7) S("setupapi.dll", SetupDiGetDeviceRegistryPropertyW, 7)
+S("bthprops.cpl", BluetoothFindFirstRadio, 2) S("bthprops.cpl", BluetoothFindNextRadio, 2) S("bthprops.cpl", BluetoothFindRadioClose, 1)
+S("bthprops.cpl", BluetoothFindFirstDevice, 2) S("bthprops.cpl", BluetoothFindNextDevice, 2) S("bthprops.cpl", BluetoothFindDeviceClose, 1)
+K(GetLogicalProcessorInformation, 2)

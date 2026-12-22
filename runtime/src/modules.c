@@ -305,7 +305,14 @@ uint32_t k32_GetProcAddress(CPU *c, uint32_t a) {
             else snprintf(name, sizeof name, "%s", STR(p));
             uint32_t hle_proc(const char *dll, const char *name);
             r = hle_proc(dll, name);
-            if (!r) usf_log("GetProcAddress(%s, %s): not available\n", dll, name);
+            if (!r) {                                         /* said once per name */
+                static uint32_t said[512];
+                uint32_t h2 = 5381;
+                for (const char *s = name; *s; s++) h2 = h2 * 33 + (uint8_t)*s;
+                if (!h2) h2 = 1;
+                uint32_t k = h2 % 512;
+                if (said[k] != h2 && name[0] != '_' && strncmp(name, "Unity", 5)) { said[k] = h2; fprintf(stderr, "usf: GetProcAddress(%s, %s): not available\n", dll, name); }
+            }
         }
     }
     if (!r) set_last_error(c, 127);                           /* ERROR_PROC_NOT_FOUND */

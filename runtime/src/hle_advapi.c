@@ -11,6 +11,7 @@
 #include <strings.h>
 #include <sys/random.h>
 
+#include "hash.h"
 #include "hle.h"
 #include "thread.h"
 
@@ -208,11 +209,34 @@ uint32_t x_CryptGenRandom(CPU *c, uint32_t a) {
 #define FAIL(name, err) uint32_t x_##name(CPU *c, uint32_t a) { (void)a; set_last_error(c, err); return 0; }
 FAIL(CryptImportKey, 0x80090008u)
 FAIL(CryptVerifySignatureA, 0x80090006u)
-FAIL(CryptCreateHash, 0x80090008u)
-FAIL(CryptHashData, 6)
-FAIL(CryptGetHashParam, 6)
+uint32_t x_CryptCreateHash(CPU *c, uint32_t a) {              /* provider, algorithm, key, flags, out */
+    uint32_t alg = ARG(1);
+    int kind = alg == 0x8003u ? 5 : alg == 0x8004u ? 1 : alg == 0x800Cu ? 256 : 0;
+    if (!kind) { set_last_error(c, 0x80090008u); return 0; }
+    Hash *h = malloc(sizeof *h);
+    hash_init(h, kind);
+    W32(ARG(4), handle_new(H_OTHER, h));
+    return 1;
+}
+uint32_t x_CryptHashData(CPU *c, uint32_t a) {
+    Hash *h = handle_get(ARG(0), H_OTHER);
+    if (!h) { set_last_error(c, 6); return 0; }
+    hash_add(h, HOST(ARG(1)), ARG(2));
+    return 1;
+}
+uint32_t x_CryptGetHashParam(CPU *c, uint32_t a) {            /* hash, what, data, size, flags */
+    Hash *h = handle_get(ARG(0), H_OTHER);
+    if (!h) { set_last_error(c, 6); return 0; }
+    uint8_t o[32];
+    uint32_t n = hash_end(h, o), want = ARG(1);
+    if (want == 4) { if (ARG(2)) W32(ARG(2), n); W32(ARG(3), 4); return 1; }              /* HP_HASHSIZE */
+    if (want != 2) { set_last_error(c, 0x8009000Au); return 0; }                          /* HP_HASHVAL */
+    if (ARG(2)) { if (R32(ARG(3)) < n) { W32(ARG(3), n); set_last_error(c, 234); return 0; } memcpy(HOST(ARG(2)), o, n); }
+    W32(ARG(3), n);
+    return 1;
+}
 uint32_t x_CryptDestroyKey(CPU *c, uint32_t a) { (void)c; (void)a; return 1; }
-uint32_t x_CryptDestroyHash(CPU *c, uint32_t a) { (void)c; (void)a; return 1; }
+uint32_t x_CryptDestroyHash(CPU *c, uint32_t a) { (void)c; free(handle_get(ARG(0), H_OTHER)); handle_close(ARG(0)); return 1; }
 
 /* ---- users and tokens ---- */
 uint32_t x_GetUserNameA(CPU *c, uint32_t a) {

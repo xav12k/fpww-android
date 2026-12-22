@@ -26,7 +26,7 @@ static void load_sites(void) {
         return;
     }
     FILE *f = fopen(getenv("USF_CALLSITES") ? getenv("USF_CALLSITES") : "private/analysis/callsite_args.bin", "rb");
-    if (!f) { nsites = 0; sites = calloc(2, 4); fprintf(stderr, "usf: no call-site table (run tools/funcs/callsites.py)\n"); return; }
+    if (!f) { nsites = 0; sites = calloc(2, 4); return; }
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);

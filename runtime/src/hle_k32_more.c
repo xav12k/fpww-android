@@ -411,3 +411,13 @@ uint32_t k32_FindResourceW(CPU *c, uint32_t a) { return find_resource(c, ARG(0),
 uint32_t k32_LoadResource(CPU *c, uint32_t a) { (void)c; return ARG(1) ? R32(ARG(1)) : 0; }
 uint32_t k32_LockResource(CPU *c, uint32_t a) { (void)c; return ARG(0); }
 uint32_t k32_SizeofResource(CPU *c, uint32_t a) { (void)c; return ARG(1) ? R32(ARG(1) + 4) : 0; }
+
+/* four cores, no caches told: SYSTEM_LOGICAL_PROCESSOR_INFORMATION (24 bytes each) */
+uint32_t k32_GetLogicalProcessorInformation(CPU *c, uint32_t a) {
+    uint32_t n = 4 * 24;
+    if (!ARG(0) || R32(ARG(1)) < n) { W32(ARG(1), n); set_last_error(c, 122); return 0; }
+    memset(HOST(ARG(0)), 0, n);
+    for (uint32_t i = 0; i < 4; i++) W32(ARG(0) + 24 * i, 1u << i);                    /* RelationProcessorCore */
+    W32(ARG(1), n);
+    return 1;
+}

@@ -22,6 +22,11 @@ uint32_t x_CoCreateInstance(CPU *c, uint32_t a) {
     char g[64];
     (void)c;
     guid_text(ARG(0), g, sizeof g);
+    if (R32(ARG(0)) == 0xBCDE0395u) {                         /* MMDeviceEnumerator (hle_wasapi.c) */
+        uint32_t usf_mm_enumerator(void);
+        W32(ARG(4), usf_mm_enumerator());
+        return 0;
+    }
     usf_log("CoCreateInstance(%s): class not registered\n", g);
     if (ARG(4)) W32(ARG(4), 0);
     return 0x80040154u;                                       /* REGDB_E_CLASSNOTREG */
@@ -201,3 +206,20 @@ uint32_t x_GetIpAddrTable(CPU *c, uint32_t a) {
     return 0;
 }
 uint32_t x_WinHttpGetIEProxyConfigForCurrentUser(CPU *c, uint32_t a) { (void)c; memset(HOST(ARG(0)), 0, 16); return 1; }
+
+/* ---- setupapi, bthprops: Rewired (the game's input library) looks for joysticks; there are none this way ---- */
+FAIL(SetupDiEnumDeviceInterfaces, 259)                        /* ERROR_NO_MORE_ITEMS */
+FAIL(SetupDiEnumDeviceInfo, 259)
+CONST_(SetupDiGetClassDevsA, 0xFFFFFFFFu)
+CONST_(SetupDiGetClassDevsW, 0xFFFFFFFFu)
+CONST_(SetupDiDestroyDeviceInfoList, 1)
+FAIL(SetupDiGetDeviceInterfaceDetailA, 259)
+FAIL(SetupDiGetDeviceInterfaceDetailW, 259)
+FAIL(SetupDiGetDeviceRegistryPropertyA, 259)
+FAIL(SetupDiGetDeviceRegistryPropertyW, 259)
+FAIL(BluetoothFindFirstRadio, 259)
+FAIL(BluetoothFindNextRadio, 259)
+CONST_(BluetoothFindRadioClose, 1)
+FAIL(BluetoothFindFirstDevice, 259)
+FAIL(BluetoothFindNextDevice, 259)
+CONST_(BluetoothFindDeviceClose, 1)

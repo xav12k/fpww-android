@@ -65,6 +65,7 @@ int hle_knows_dll(const char *dll) {
 }
 uint32_t hle_proc(const char *dll, const char *name);
 uint32_t hle_proc(const char *dll, const char *name) {
+    if (steam_dll(dll) && !strncmp(name, "Unity", 5)) return 0;      /* UnityPluginLoad...: the real ones have none */
     if (steam_dll(dll)) return usf_thunk_fn(name, steam_proc(name), 0, CONV_CDECL);
     const HleImport *t = hle_find(!strcmp(dll, "xinput1_4.dll") ? "xinput1_3.dll" : dll, name);
     return t && t->fn ? usf_thunk_fn(name, t->fn, t->nargs, t->conv) : 0;

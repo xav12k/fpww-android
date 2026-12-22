@@ -1,9 +1,8 @@
-/* XInput for the game: physical controllers through SDL3, and the touch pad (sent as keys) as player 1's pad.
+/* XInput for the game: physical controllers through SDL3; the touch pad (PadView.java) is player 1's, together with the
+ * first controller.
  *
- * What it does: XInputGetState fills XINPUT_STATE from the SDL gamepad of that index; player 1 also gets the
- * keyboard: arrows / WASD = d-pad, U I O = LP MP HP (X, Y, RB), J K L = LK MK HK (A, B, RT), Enter = Start,
- * Backspace / Esc = Back, Q = LB (3 punches), E = LT (3 kicks). XInputGetCapabilities reports a standard gamepad.
- * Street Fighter IV's default pad layout maps X/Y/RB to light/medium/heavy punch and A/B/RT to the kicks.
+ * What it does: XInputGetState fills XINPUT_STATE from the SDL gamepad of that index. XInputGetCapabilities reports a
+ * standard gamepad.
  * What it does not do: rumble (XInputSetState is accepted and ignored), more than 4 pads.
  */
 #include <SDL3/SDL.h>
@@ -13,6 +12,13 @@
 #include "hle.h"
 
 static SDL_Gamepad *pads[4];
+static struct { volatile int buttons, lt, rt, lx, ly, present; } usf_touch;
+void usf_touch_pad(int buttons, int lt, int rt, int lx, int ly, int present);
+void usf_touch_pad(int buttons, int lt, int rt, int lx, int ly, int present) {
+    usf_touch.buttons = buttons; usf_touch.lt = lt; usf_touch.rt = rt;
+    usf_touch.lx = lx; usf_touch.ly = ly;
+    usf_touch.present = present;
+}
 static uint32_t packet;
 
 static void open_pads(void) {
@@ -191,24 +197,14 @@ uint32_t x_XInputGetState(CPU *c, uint32_t a) {
         lx = axis(g, SDL_GAMEPAD_AXIS_LEFTX, 0); ly = axis(g, SDL_GAMEPAD_AXIS_LEFTY, 1);
         rx = axis(g, SDL_GAMEPAD_AXIS_RIGHTX, 0); ry = axis(g, SDL_GAMEPAD_AXIS_RIGHTY, 1);
     }
-    if (idx == 0) {                                            /* the keyboard is player 1 */
-        connected = 1;
-        const bool *k = SDL_GetKeyboardState(NULL);
-        if (k[SDL_SCANCODE_UP] || k[SDL_SCANCODE_W]) b |= 0x0001;
-        if (k[SDL_SCANCODE_DOWN] || k[SDL_SCANCODE_S]) b |= 0x0002;
-        if (k[SDL_SCANCODE_LEFT] || k[SDL_SCANCODE_A]) b |= 0x0004;
-        if (k[SDL_SCANCODE_RIGHT] || k[SDL_SCANCODE_D]) b |= 0x0008;
-        if (k[SDL_SCANCODE_RETURN]) b |= 0x0010;
-        if (k[SDL_SCANCODE_BACKSPACE] || k[SDL_SCANCODE_ESCAPE]) b |= 0x0020;
-        if (k[SDL_SCANCODE_U]) b |= 0x4000;                    /* LP = X */
-        if (k[SDL_SCANCODE_I]) b |= 0x8000;                    /* MP = Y */
-        if (k[SDL_SCANCODE_O]) b |= 0x0200;                    /* HP = RB */
-        if (k[SDL_SCANCODE_J]) b |= 0x1000;                    /* LK = A */
-        if (k[SDL_SCANCODE_K]) b |= 0x2000;                    /* MK = B */
-        if (k[SDL_SCANCODE_L]) rt = 255;                       /* HK = RT */
-        if (k[SDL_SCANCODE_Q]) b |= 0x0100;                    /* 3P = LB */
-        if (k[SDL_SCANCODE_E]) lt = 255;                       /* 3K = LT */
+    if (idx == 0) {                                            /* the touch pad and test scripts are player 1 */
+        int s = usf_touch.buttons;
+        b |= (uint16_t)s;
+        if (usf_touch.lt > lt) lt = (uint8_t)usf_touch.lt;
+        if (usf_touch.rt > rt) rt = (uint8_t)usf_touch.rt;
+        if (usf_touch.lx | usf_touch.ly) { lx = (int16_t)usf_touch.lx; ly = (int16_t)usf_touch.ly; }
         b |= scripted(&lt, &rt);
+        connected = connected || usf_touch.present || getenv("USF_INPUT") || getenv("USF_INPUT_CMD");
     }
     if (!connected) return 1167;                               /* ERROR_DEVICE_NOT_CONNECTED */
     W32(st, ++packet);
@@ -221,7 +217,7 @@ uint32_t x_XInputGetCapabilities(CPU *c, uint32_t a) {
     (void)c;
     if (ARG(0) > 3) return 1167;
     open_pads();
-    if (ARG(0) != 0 && !pads[ARG(0)]) return 1167;
+    if (!pads[ARG(0)] && !(ARG(0) == 0 && (usf_touch.present || getenv("USF_INPUT") || getenv("USF_INPUT_CMD")))) return 1167;
     uint32_t p = ARG(2);
     memset(HOST(p), 0, 20);
     W8(p, 1);                                                  /* XINPUT_DEVTYPE_GAMEPAD */

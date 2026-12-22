@@ -25,7 +25,6 @@
 #define TABLE usf_table
 #define TABLE_COUNT usf_table_count
 #endif
-uint8_t *usf_mem;
 static int lifted_mode;
 static sigjmp_buf out;
 enum { S_OK, S_WINDOWS, S_FAULT, S_EXC, S_TIME, S_UNKNOWN };
@@ -98,7 +97,7 @@ int main(int argc, char **argv) {
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     uint8_t *file = malloc((size_t)n);
     if (fread(file, 1, (size_t)n, f) != (size_t)n) return 2;
-    usf_mem = mmap(NULL, (1ull << 32) + 0x10000, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (mmap(usf_mem, (1ull << 32) + 0x10000, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED) return 3;
     uint32_t pe = rd32(file + 0x3C), opt = pe + 24, nsec = file[pe + 6], osz = file[pe + 20] | (uint32_t)file[pe + 21] << 8;
     base = rd32(file + opt + 28);
     /* only what is restored between the two runs can be touched: anything else faults and the sample is skipped */

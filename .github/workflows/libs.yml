@@ -16,10 +16,14 @@ jobs:
           echo "NDK=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
       - name: Build
         run: sh tools/android/build_libs.sh out
+      - name: APK without any game code (everything interpreted; for testing the app itself)
+        run: |
+          mkdir -p none && sh tools/android/link_game.sh out none so/lib
+          VERSION=0.1 VERSION_CODE=${{ github.run_number }} sh tools/android/build_apk.sh out so/lib fpww-interpreter.apk
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           T=libs-${{ github.run_number }}
           tar czf $T.tar.gz -C out .
-          gh release create $T $T.tar.gz --title "Android libraries ${{ github.run_number }}" --notes "SDL3, DXVK, libadrenotools and the runtime for arm64 ($(git log --oneline -1)). No game content." --prerelease
+          gh release create $T $T.tar.gz fpww-interpreter.apk --title "Android libraries ${{ github.run_number }}" --notes "SDL3, DXVK, libadrenotools and the runtime for arm64 ($(git log --oneline -1)). No game content." --prerelease

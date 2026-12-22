@@ -1,103 +1,49 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- USFIV PC Recomp for Android: the home screen (the launcher in the game's own look, docs/mockups/launcher-game.html,
-     drawn natively: LauncherMenu) picks the user's own game folder; the game runs natively (libmain.so: the recompiled game + the runtime, SDL3,
-     Vulkan 1.1). -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.belmantegu.usfivpc"
-    android:versionCode="4"
-    android:versionName="1.1">
-
+<!-- Fire Pro Wrestling World for Android: the launcher finds the player's own copy of the game; GameActivity runs it
+     (libmain.so: the converted game and the runtime; SDL3; Vulkan). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.fpww.volvisionmods">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
-
-    <uses-feature android:glEsVersion="0x00020000" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
-
-    <!-- read the game folder where the user copied it (no copy of 16 GB needed) -->
+    <!-- the game folder is read where the player copied it: no second copy of the files -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- online play over the port's own UDP network (runtime/src/net_udp.c): sockets, the LAN broadcast -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
-    <!-- Station-Z cloud saves (CloudLink.java, library br.com.stationz.cloud): Android 11+ only lets the game see
-         Station-Z's provider when it is named here. -->
-    <queries>
-        <provider android:authorities="com.stationz.cloudsaves" />
-        <provider android:authorities="com.stationz.testeoff.cloudsaves" />
-    </queries>
-
+    <!-- allowNativeHeapPointerTagging=false: pointers are plain numbers for the driver hooks -->
     <application
-        android:name=".UsfApplication"
         android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
         android:isGame="true"
         android:appCategory="game"
-        android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:hardwareAccelerated="true"
         android:extractNativeLibs="true"
+        android:largeHeap="true"
+        android:allowNativeHeapPointerTagging="false"
         android:requestLegacyExternalStorage="true"
-        android:theme="@style/Theme.Usfiv">
-
-        <!-- simpleperf from adb (CPU profiles of the release build; no debugging) -->
+        android:theme="@style/Theme.Game">
         <profileable android:shell="true" />
-
-        <!-- Station-Z cloud saves: where the save and the achievements are (the library hands them to Station-Z,
-             which keeps them for players with a plan). The save: Steam's remote folder, the game's options folder
-             (without the replays' raw video) and our achievements store. The achievements: conquistas.json in
-             Documents/Stationz when the app may write there, else in data/export (ach_export.c). -->
-        <meta-data android:name="br.com.stationz.cloud.SAVE_DIR" android:value="external:data" />
-        <meta-data android:name="br.com.stationz.cloud.SAVE_PATHS"
-            android:value="remote;drive_c/Users/player/Documents/CAPCOM/SUPERSTREETFIGHTERIV;achievements/state.json" />
-        <meta-data android:name="br.com.stationz.cloud.SAVE_EXCLUDE"
-            android:value="drive_c/Users/player/Documents/CAPCOM/SUPERSTREETFIGHTERIV/raw_video" />
-        <meta-data android:name="br.com.stationz.cloud.ACHIEVEMENTS_DIR"
-            android:value="documents:Stationz/ultra-street-fighter-iv/conquistas.json;external:data/export/conquistas.json" />
-        <meta-data android:name="br.com.stationz.cloud.GAME_ACTIVITY" android:value="io.github.belmantegu.usfivpc.GameActivity" />
-        <provider
-            android:name="br.com.stationz.cloud.StationCloudInit"
-            android:authorities="io.github.belmantegu.usfivpc.stationzcloudinit"
-            android:exported="false" />
         <activity
-            android:name="br.com.stationz.cloud.StationCloudGate"
-            android:exported="false"
-            android:screenOrientation="sensorLandscape"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
-        <activity
-            android:name=".LauncherActivity"
+            android:name=".Launcher"
             android:exported="true"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
         <activity
             android:name=".GameActivity"
+            android:process=":game"
             android:exported="false"
+            android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
-            android:launchMode="singleInstance"
-            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:configChanges="layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true" />
-        <!-- Restarts the game's process to apply the changed settings, or goes back to the home screen (its own process). -->
-        <activity
-            android:name=".RestartActivity"
-            android:exported="false"
-            android:process=":restart"
-            android:excludeFromRecents="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
-        <!-- Save diagnostics, Share: hands the ZIP in cache/share/ to the app the player picks (read-only, per intent). -->
-        <provider
-            android:name="io.github.belmantegu.ds.android.ShareProvider"
-            android:authorities="io.github.belmantegu.usfivpc.dsshare"
-            android:exported="false"
-            android:grantUriPermissions="true" />
     </application>
 </manifest>

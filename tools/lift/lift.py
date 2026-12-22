@@ -18,6 +18,7 @@ import argparse
 import collections
 import json
 import os
+import re
 import sys
 import time
 
@@ -39,6 +40,17 @@ FLAGS = ("fk", "fr", "fa", "fb")
 # registers and lazy flags go to CPU around calls and returns; loads nobody uses are removed by clang
 SYNC = " ".join("c->%s = %s;" % (r, r) for r in REGS + FLAGS)
 LOAD = " ".join("%s = c->%s;" % (r, r) for r in REGS + FLAGS)
+# Compiled code never passes flags through a call or a return; only hand-written helpers do. So the flags go along only
+# where the other side reads them (FuncLifter.flag_walk, flags_needed): marks in the text, filled in at the end:
+#   @i<address>@ before a call or jump to a function, @o<address>@ after a call of it, @r<address>@ at its returns,
+#   @e<address>@ at its entry
+SYNC_R = " ".join("c->%s = %s;" % (r, r) for r in REGS)
+LOAD_R = " ".join("%s = c->%s;" % (r, r) for r in REGS)
+SYNC_F = " ".join("c->%s = %s;" % (r, r) for r in FLAGS)
+LOAD_F = " ".join("%s = c->%s;" % (r, r) for r in FLAGS)
+FLAG_ALL = {"add", "sub", "cmp", "test", "and", "or", "xor", "neg", "adc", "sbb", "mul", "imul", "comiss", "ucomiss", "comisd",
+            "ucomisd", "fcomi", "fucomi", "fcompi", "fucompi", "fcomip", "fucomip", "popfd", "xadd", "cmpxchg", "bsf", "bsr"}
+FLAG_READ = {"adc", "sbb", "rcl", "rcr", "pushfd", "lahf", "loope", "loopne", "cmc", "into", "salc", "das", "daa", "aaa", "aas"}
 JCC = {"jo", "jno", "jb", "jae", "je", "jne", "jbe", "ja", "js", "jns", "jp", "jnp", "jl", "jge", "jle", "jg"}
 # Functions of the game's own C library replaced by native code (runtime/src/crt_native.c): the lifted version of
 # MSVC's memcpy/memmove copies 4 bytes per loop turn through the guest-address macros (rep movsd); it was 7.5% of the
@@ -82,7 +94,7 @@ class FuncLifter:
 
     def tail(self, t):
         self.tails.add(t)
-        return "{ %s %s(c); return; }" % (SYNC, fname(t))
+        return "{ %s@i%08X@ %s(c); return; }" % (SYNC_R, t, fname(t))
 
     def goto(self, t):
         if t in self.f.insns:
@@ -144,12 +156,12 @@ class FuncLifter:
                 self.calls.add(t)
                 after = " " + self.leave(nxt) if t in self.noreturn else ""
                 if t in self.starts:
-                    return ["%s %s %s(c); %s%s" % (push, SYNC, fname(t), LOAD, after)]
+                    return ["%s %s@i%08X@ %s(c); %s@o%08X@%s" % (push, SYNC_R, t, fname(t), LOAD_R, t, after)]
                 return ["%s %s usf_icall(c, %s); %s%s" % (push, SYNC, hexu(t), LOAD, after)]
-            return ["{ uint32_t t = %s; %s %s usf_icall(c, t); %s }" % (o.read(op, 4), push, SYNC, LOAD)]
+            return ["{ uint32_t t = %s; %s %s usf_icall(c, t); %s }" % (o.read(op, 4), push, SYNC_R, LOAD_R + (" " + LOAD_F if a in self.icall_flags else ""))]
         if m in ("ret", "retn", "repz ret", "rep ret", "repz retn"):
             n = ops[0].imm if ops else 0
-            return ["esp += %du; %s return;" % (4 + n, SYNC)]
+            return ["esp += %du; %s@r%08X@ return;" % (4 + n, SYNC_R, self.f.start)]
         return None
 
     def lift(self):
@@ -177,6 +189,7 @@ class FuncLifter:
             nxt = ins.address + ins.size
             if nxt in f.insns and (i + 1 >= len(decoded) or decoded[i + 1].address != nxt):
                 targets.add(nxt)
+        self.walk_flags({i.address: i for i in decoded}, f.start)
         body = []
         for i, ins in enumerate(decoded):
             o = Ops(ins)
@@ -230,7 +243,7 @@ class FuncLifter:
         name = fname(f.start) + ("_body" if guarded else "")
         head = ["%svoid %s(CPU *c) {" % ("static " if guarded else "", name),
                 "    uint32_t " + ", ".join("%s = c->%s" % (r, r) for r in REGS) + ";",
-                "    uint32_t fk = c->fk, fr = c->fr, fa = c->fa, fb = c->fb;",
+                "    uint32_t fk = 0, fr = 0, fa = 0, fb = 0;@e%08X@" % f.start,
                 "    (void)fk; (void)fr; (void)fa; (void)fb;"]
         if self.uses_esp0:
             head.append("    const uint32_t esp0 = esp;")
@@ -290,6 +303,67 @@ class FuncLifter:
                     and op.mem.disp == 0:
                 return True
         return False
+
+    def flag_walk(self, code, start):
+        """What the code from `start` does with the flags it finds: (reads them, functions it jumps to or calls with them
+        still unchanged, returns with them unchanged)"""
+        reads, goes, ret = False, set(), False
+        work, seen = [(start, False)], set()
+        while work:
+            a, carry = work.pop()                            # carry: only the carry flag is still the old one (inc, dec)
+            while (a, carry) not in seen:
+                if a not in code:
+                    if a in self.starts:
+                        goes.add(a)
+                    break
+                seen.add((a, carry))
+                ins = code[a]
+                m, ops, nxt = ins.mnemonic, ins.operands, a + ins.size
+                base = m[5:] if m.startswith("lock ") else m
+                cc = m[1:] if m in JCC else base[3:] if base.startswith("set") else base[4:] if base.startswith("cmov") else \
+                    "b" if base.startswith("fcmov") or base in FLAG_READ else None
+                if cc is not None:
+                    if not carry or cc in ("b", "ae", "be", "a"):
+                        return True, goes, ret
+                    if m in JCC:                              # a jump on flags inc or dec made: go on both ways
+                        work.append((ops[0].imm & 0xFFFFFFFF, carry))
+                if base in ("inc", "dec"):
+                    carry = True
+                if base in FLAG_ALL or base in ("shl", "sal", "shr", "sar", "shld", "shrd") and ops[-1].type == X.X86_OP_IMM and ops[-1].imm & 31:
+                    break
+                if m == "call":
+                    if ops[0].type == X.X86_OP_IMM and (ops[0].imm & 0xFFFFFFFF) in self.starts:
+                        goes.add(ops[0].imm & 0xFFFFFFFF)
+                    break
+                if m in ("ret", "retn", "repz ret", "rep ret", "repz retn"):
+                    ret = True
+                    break
+                if m in ("loop", "jecxz"):
+                    work.append((ops[0].imm & 0xFFFFFFFF, carry))
+                elif m == "jmp":
+                    if ops[0].type == X.X86_OP_IMM:
+                        a = ops[0].imm & 0xFFFFFFFF
+                        continue
+                    if a in self.tables:
+                        work.extend((t, carry) for t in self.tables[a].targets)
+                    break
+                elif m in ("int3", "ud2", "hlt"):
+                    break
+                a = nxt
+        return reads, goes, ret
+
+    def walk_flags(self, code, start):
+        """entry: flag_walk from the entry; after: {function called: [flag_walk after each call of it]}"""
+        self.entry = self.flag_walk(code, start)
+        self.after, self.icall_flags = {}, set()
+        for a, ins in code.items():
+            if ins.mnemonic == "call":
+                w = self.flag_walk(code, a + ins.size)
+                op = ins.operands[0]
+                if op.type == X.X86_OP_IMM and (op.imm & 0xFFFFFFFF) in self.starts:
+                    self.after.setdefault(op.imm & 0xFFFFFFFF, []).append(w)
+                elif w[0]:
+                    self.icall_flags.add(a)
 
     def returns_elsewhere(self, code, start):
         """Hand-written helpers of the C library take their own return address off the stack and leave their caller too
@@ -484,6 +558,25 @@ class FuncLifter:
         return loads and jumps
 
 
+def flags_needed(info):
+    """Which functions read their caller's flags (gets) and whose flags at return somebody reads (gives)."""
+    gets = {s for s, i in info.items() if i["entry"][0]}
+    gives = set()
+    while True:
+        n = len(gets) + len(gives)
+        for s, i in info.items():
+            _, goes, ret = i["entry"]
+            if s not in gets and (goes & gets or ret and s in gives):
+                gets.add(s)
+            if s in gives:
+                gives |= i["tails"]
+            for t, walks in i["after"].items():
+                if t not in gives and any(r or g & gets or e and s in gives for r, g, e in walks):
+                    gives.add(t)
+        if len(gets) + len(gives) == n:
+            return gets, gives
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--game", default=DEFAULT_GAME)
@@ -511,7 +604,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     reasons, lifted, failed, chunks = collections.Counter(), 0, [], []
     kinds = collections.Counter()
-    info, ordered = {}, 0
+    info, ordered, icalls = {}, 0, 0
     cur = []
     for s in todo:
         i = bisect.bisect_right(nexts, s)
@@ -529,7 +622,9 @@ def main():
             cur.append(fl.lift())
             lifted += 1
             ordered += fl.ordered
-            info[s] = (fl.kind, fl.calls, fl.tails, fl.drops_return, len(chunks), len(cur) - 1)
+            info[s] = {"kind": fl.kind, "calls": fl.calls, "tails": fl.tails & starts, "drops": fl.drops_return, "at": (len(chunks), len(cur) - 1),
+                       "entry": fl.entry, "after": fl.after}
+            icalls += len(fl.icall_flags)
             if a.only:
                 print("%08X %s%s" % (s, fl.kind or "plain", ", ends elsewhere" if fl.drops_return else ""))
             for why in fl.partial:
@@ -547,22 +642,35 @@ def main():
         chunks.append(cur)
     # helpers that do not return to their caller (and what jumps to them), then every function that calls one: together
     # they run in the interpreter, which follows the stack like the CPU; the helpers are left out of the table
-    called = set().union(*(i[1] for i in info.values())) if info else set()
-    elsewhere = {s for s, i in info.items() if i[3] and s in called}     # not pieces that are only jumped to (epilogues)
+    called = set().union(*(i["calls"] for i in info.values())) if info else set()
+    elsewhere = {s for s, i in info.items() if i["drops"] and s in called}     # not pieces that are only jumped to (epilogues)
     while True:
-        more = {s for s, i in info.items() if s not in elsewhere and i[2] & elsewhere}
+        more = {s for s, i in info.items() if s not in elsewhere and i["tails"] & elsewhere}
         if not more:
             break
         elsewhere |= more
-    callers = {s for s, i in info.items() if s not in elsewhere and i[1] & elsewhere}
+    callers = {s for s, i in info.items() if s not in elsewhere and i["calls"] & elsewhere}
     for s in elsewhere | callers:
-        kind, _, _, _, ch, k = info[s]
+        ch, k = info[s]["at"]
         chunks[ch][k] = "void %s(CPU *c) { usf_interp(c, %s); }   /* %s */\n" % (
             fname(s), hexu(s), "does not return to its caller" if s in elsewhere else "calls a function that may not return here")
     for s, i in info.items():
-        kinds["returns elsewhere" if s in elsewhere else "calls such a function" if s in callers else i[0] or "plain"] += 1
+        kinds["returns elsewhere" if s in elsewhere else "calls such a function" if s in callers else i["kind"] or "plain"] += 1
     if elsewhere:
         print("return elsewhere: " + " ".join("%08X" % s for s in sorted(elsewhere)[:60]))
+    gets, gives = flags_needed(info)
+    known = set(info)
+
+    def mark(m):
+        t = int(m.group(2), 16)
+        if m.group(1) in "ie":
+            on = t in gets or t not in known
+        else:
+            on = t in gives or t not in known
+        return (" " + (SYNC_F if m.group(1) in "ir" else LOAD_F)) if on else ""
+    pat = re.compile("@([iore])([0-9A-F]{8})@")
+    chunks = [[pat.sub(mark, t) for t in ch] for ch in chunks]
+    print("flags: %d functions read their caller's, %d return some that are read; %d indirect calls with flags read after" % (len(gets), len(gives), icalls))
     keep = {"lifted_%03d.c" % n for n in range(len(chunks))}
     for old in os.listdir(a.out):                  # files of a previous lift with more chunks would define twice
         if old.startswith("lifted_") and old[7:10].isdigit() and old.endswith(".c") and old not in keep:
@@ -575,7 +683,7 @@ def main():
         fh.write('#include "lifted.h"\n#include "usf/table.h"\nconst USFEntry %s[] = {\n' % a.table)
         # not in the table: helpers that leave their caller, and pieces of functions that take more off the stack than they
         # put there (they are only jumped to; the interpreter runs them itself and sees where they return to)
-        entries = sorted(starts - elsewhere - {s for s, i in info.items() if i[3]})
+        entries = sorted(starts - elsewhere - {s for s, i in info.items() if i["drops"]})
         fh.write("".join("    {%s, %s},\n" % (hexu(s), fname(s)) for s in entries))
         fh.write("};\nconst unsigned %s_count = %d;\n" % (a.table, len(entries)))
         print("table: %d entries of %d functions" % (len(entries), len(starts)))

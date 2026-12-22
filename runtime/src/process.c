@@ -22,7 +22,6 @@
 #include "interp.h"
 #include "thread.h"
 
-uint8_t *usf_mem;
 char g_game_dir[1024];
 char g_data_dir[1024];                                        /* USF_DATA, or ~/.local/share/fpww */
 int g_headless;                                               /* USF_HEADLESS=1: no window shown, no sound */
@@ -401,9 +400,9 @@ int main(int argc, char **argv) {
 #ifdef __ANDROID__
     android_log();
 #endif
-    {   /* <data>/env.txt: lines KEY=VALUE become environment variables (USF_LOG, USF_ARGS...) */
+    for (int k = 0; k < 2; k++) {   /* <data>/env.txt (the launcher's), env_user.txt: lines KEY=VALUE become environment variables */
         char ep[1100], line[1024];
-        snprintf(ep, sizeof ep, "%s/env.txt", g_data_dir);
+        snprintf(ep, sizeof ep, "%s/%s", g_data_dir, k ? "env_user.txt" : "env.txt");
         FILE *ef = fopen(ep, "r");
         while (ef && fgets(line, sizeof line, ef)) {
             line[strcspn(line, "\r\n")] = 0;
@@ -416,8 +415,15 @@ int main(int argc, char **argv) {
     const char *game = getenv("FPWW_GAME");
     snprintf(g_game_dir, sizeof g_game_dir, "%s", game ? game : (argc > 1 ? argv[1] : "."));
     usf_log_on = getenv("USF_LOG") != NULL;
-    usf_mem = mmap(NULL, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (usf_mem == MAP_FAILED) { perror("usf: reserve 4 GiB"); return 1; }
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+    if (mmap(usf_mem, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0) != (void *)usf_mem) {
+        FILE *m = fopen("/proc/self/maps", "r");              /* what is there? */
+        char line[300];
+        while (m && fgets(line, sizeof line, m)) if (strtoull(line, NULL, 16) >> 32 < 0x20) fputs(line, stderr);
+        hle_fatal("the game's memory (4 GiB at %p) is not free: %s", (void *)usf_mem, strerror(errno));
+    }
     mprotect(usf_mem, 0x10000, PROT_NONE);  /* null pointer accesses fault */
     heap_init();
     callsites_init();

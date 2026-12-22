@@ -45,8 +45,14 @@ typedef struct CPU {
     uint32_t in_hle;        /* > 0: inside a Windows call, the registers here are exact */
 } CPU;
 
-/* Base of the 4 GiB guest memory reservation (set by the runtime before any lifted code runs). */
+/* Base of the 4 GiB guest memory reservation: a fixed address (64 GiB, free in every Android and Linux process: the
+ * kernel puts libraries, stacks and heaps far above, ART's heap below 4 GiB). As a constant the compiler keeps it in a
+ * register; as a variable it was read again after every store, since any store might have changed it. */
+#ifdef USF_VAR_BASE                                           /* (the interpreter's test: guest = host addresses) */
 extern uint8_t *usf_mem;
+#else
+#define usf_mem ((uint8_t *)0x1000000000ull)
+#endif
 
 typedef uint32_t u32a __attribute__((aligned(1), may_alias));
 typedef uint16_t u16a __attribute__((aligned(1), may_alias));

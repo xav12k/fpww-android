@@ -403,6 +403,7 @@ int main(int argc, char **argv) {
 #ifdef __ANDROID__
     setenv("DXVK_FREE_CHUNKS", "1", 0);                       /* a loading peak's memory goes back to the phone */
     setenv("DXVK_CHUNK_MB", "32", 0);
+    setenv("USF_ALWAYS_FOCUS", "1", 0);                       /* the game ignores the pad when its window is not in front */
 #endif
     for (int k = 0; k < 2; k++) {   /* <data>/env.txt (the launcher's), env_user.txt: lines KEY=VALUE become environment variables */
         char ep[1100], line[1024];

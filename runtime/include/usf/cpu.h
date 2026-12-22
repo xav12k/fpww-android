@@ -37,6 +37,12 @@ typedef struct CPU {
     uint32_t top;           /* index of st(0) in st[] */
     uint16_t fpu_cw;        /* control word (rounding mode for fist/fistp, precision) */
     uint16_t fpu_sw;        /* status word condition bits C0..C3 from the last compare */
+    /* fields below are used by the runtime and the interpreter only (offsets above never change) */
+    int64_t st_int[8];      /* exact integer behind st[i] when `fild m64` loaded it: 64-bit copies through the x87
+                               stack (MSVC's and Mono's way to move a long atomically) keep all 64 bits */
+    void *interp;           /* innermost interpreter frame of this thread (x86interp.c) */
+    void *thread;           /* the Windows thread it belongs to (process.c) */
+    uint32_t in_hle;        /* > 0: inside a Windows call, the registers here are exact */
 } CPU;
 
 /* Base of the 4 GiB guest memory reservation (set by the runtime before any lifted code runs). */
@@ -69,6 +75,10 @@ static inline void xmm_store(uint32_t a, XMM x) { memcpy(HOST(a), &x, 16); }
  * an address the lifter never saw (reported with the address so it can be added to the function list). */
 void usf_icall(CPU *c, uint32_t target);
 void usf_unknown(CPU *c, uint32_t at, const char *why) __attribute__((noreturn));
+/* Interprets guest code at `target` as a call (return address already on the guest stack): code the lifter never saw,
+ * such as what Mono's JIT compiler writes while the game runs. */
+void usf_interp(CPU *c, uint32_t target);
+uint64_t usf_rdtsc(void);
 /* cpuid: the runtime answers with a fixed, conservative x86 feature set (SSE2, no later extensions). */
 void usf_cpuid(CPU *c, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx);
 

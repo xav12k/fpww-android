@@ -203,8 +203,7 @@ public class Launcher extends Activity {
             if (!access()) { askAccess(); return; }
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER);
         }); }
-        @JavascriptInterface public void addDlc() { ui.post(() -> startActivityForResult(
-                new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_DLC)); }
+        @JavascriptInterface public void addDlc() { ui.post(() -> { if (!access()) askAccess(); else new Thread(Launcher.this::findDlc).start(); }); }
         @JavascriptInterface public void exportSave() { new Thread(Launcher.this::exportSave).start(); }
         @JavascriptInterface public void importSave() { ui.post(() -> startActivityForResult(
                 new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_SAVE)); }
@@ -303,17 +302,28 @@ public class Launcher extends Activity {
     }
 
     /** Steam's list of the player's downloads, kept with our data */
+    /** ADD DLC: Steam's list is looked for on the phone; only when it is not there the player picks it */
+    private void findDlc() {
+        File f = Dlc.find(new File(gamePath.isEmpty() ? "/" : gamePath), Environment.getExternalStorageDirectory());
+        if (f != null) try (java.io.InputStream in = new java.io.FileInputStream(f)) { if (addDlc(in)) return; } catch (IOException ignored) { }
+        say("Copy " + Dlc.FILE + " from Steam on your PC to the phone, then pick it here");
+        ui.post(() -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_DLC));
+    }
     private void addDlc(Uri u) {
         try (java.io.InputStream in = getContentResolver().openInputStream(u)) {
-            java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
-            byte[] b = new byte[8192];
-            for (int n; (n = in.read(b)) > 0 && o.size() < 1 << 18; ) o.write(b, 0, n);
-            java.util.List<String> l = Dlc.names(new String(o.toByteArray(), StandardCharsets.UTF_8));
-            if (l == null) { say("This is not the Steam file. Pick " + Dlc.FILE); return; }
-            try (FileOutputStream f = new FileOutputStream(new File(dataDir(), Dlc.FILE))) { f.write(o.toByteArray()); }
-            say(l.isEmpty() ? "No DLC in this Steam list" : l.size() + (l.size() == 1 ? " DLC pack added" : " DLC packs added"));
-            push();
+            if (!addDlc(in)) say("This is not the Steam file. Pick " + Dlc.FILE);
         } catch (Exception e) { say("Could not read the file"); }
+    }
+    private boolean addDlc(java.io.InputStream in) throws IOException {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        byte[] b = new byte[8192];
+        for (int n; (n = in.read(b)) > 0 && o.size() < 1 << 18; ) o.write(b, 0, n);
+        java.util.List<String> l = Dlc.names(new String(o.toByteArray(), StandardCharsets.UTF_8));
+        if (l == null) return false;
+        try (FileOutputStream f = new FileOutputStream(new File(dataDir(), Dlc.FILE))) { f.write(o.toByteArray()); }
+        say(l.isEmpty() ? "No DLC in this Steam list" : l.size() + (l.size() == 1 ? " DLC pack added" : " DLC packs added"));
+        push();
+        return true;
     }
 
     private void askAccess() {

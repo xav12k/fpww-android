@@ -3,8 +3,10 @@ package com.fpww.volvisionmods;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -29,6 +31,25 @@ final class Dlc {
             } catch (Exception ignored) { }
         }
         return null;
+    }
+
+    /** the newest copy of Steam's list on the phone (also "appmanifest_564230 (1).acf", "….acf.txt"), at most 5 folders deep */
+    static File find(File... roots) {
+        File best = null;
+        ArrayDeque<File> dirs = new ArrayDeque<>();
+        ArrayDeque<Integer> deep = new ArrayDeque<>();
+        for (File r : roots) { if (r.getPath().equals("/")) continue; dirs.add(r); deep.add(0); }
+        for (int seen = 0; !dirs.isEmpty() && seen < 6000; seen++) {
+            File d = dirs.poll();
+            int at = deep.poll();
+            File[] in = d.listFiles();
+            if (in != null) for (File f : in) {
+                String n = f.getName().toLowerCase(Locale.ROOT);
+                if (f.isDirectory()) { if (at < 5 && !n.startsWith(".") && !(at == 0 && n.equals("android"))) { dirs.add(f); deep.add(at + 1); } }
+                else if (n.startsWith("appmanifest_564230") && f.length() < 1 << 18 && (best == null || f.lastModified() > best.lastModified())) best = f;
+            }
+        }
+        return best;
     }
 
     static List<String> names(String text) {

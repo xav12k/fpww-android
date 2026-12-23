@@ -411,7 +411,7 @@ const PAGES={
    act('autoDetect','Auto-detect','search phone storage for the game','SCAN'),
    act('pickFolder','Select game folder','the folder with FireProWrestlingW.exe','SELECT'),
    hdr('DLC'),
-   act('addDlc',GAME.dlc&&GAME.dlc.length?'DLC: '+GAME.dlc.length+(GAME.dlc.length===1?' pack':' packs')+' added':'Add DLC',GAME.dlc&&GAME.dlc.length?esc(GAME.dlc.join(' · ')):'finds your Steam file appmanifest_564230.acf on the phone','ADD DLC'),
+   act('addDlc',GAME.dlc&&GAME.dlc.length?'DLC: '+GAME.dlc.length+(GAME.dlc.length===1?' pack':' packs')+' added':'Add DLC',GAME.dlc&&GAME.dlc.length?esc(GAME.dlc.join(' · ')):'finds Steam’s appmanifest_564230.acf file','ADD DLC'),
  ];},extra:()=>`<div class="pbar" id="pbar"><i></i></div><div class="note" id="dnote">${esc(setup().codeInfo||'Use the game from your own copy.')}</div>`},
  gfx:{ic:'bolt',t:'GRAPHICS',d:'Speed vs. sharpness',v:2,rows:()=>[
    seg('preset','Quick preset','changes the settings below',[O('fast','FAST'),O('balanced','BALANCED'),O('custom','CUSTOM',0,1)]),

@@ -203,8 +203,8 @@ static void on_segv(int sig, siginfo_t *si, void *uc) {
 #endif
         _longjmp(f->jb, IJ_FAULT);
     }
-    void usf_crash_report(CPU *, int, void *);
-    usf_crash_report(c, sig, at);
+    void usf_crash_report(CPU *, int, void *, void *);
+    usf_crash_report(c, sig, at, uc);
     sigaction(sig, sig == SIGSEGV ? &old_segv : &old_bus, NULL);   /* let the system's handler report it too */
 }
 

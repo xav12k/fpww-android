@@ -7,6 +7,15 @@
  * the host stack to match.
  * What it does not do: faults inside lifted code (its registers are in host registers): those end in a crash report.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <dlfcn.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <ucontext.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -79,8 +88,46 @@ void usf_dump_state(CPU *c, uint32_t eip) {
     fprintf(stderr, "\n");
 }
 
-void usf_crash_report(CPU *c, int sig, void *at);
-void usf_crash_report(CPU *c, int sig, void *at) {
+/* A crash in the host's own code (the graphics layer, the phone's driver): which library, where in it, who called it. The
+ * frame pointer chain is read through the kernel, so a broken stack cannot make the report crash too. */
+static int host_read(uint64_t at, void *to, size_t n) {
+    struct iovec l = { to, n }, r = { (void *)(uintptr_t)at, n };
+    return syscall(SYS_process_vm_readv, getpid(), &l, 1UL, &r, 1UL, 0UL) == (long)n;
+}
+static void host_where(uint64_t pc) {
+    Dl_info d;
+    if (dladdr((void *)(uintptr_t)pc, &d) && d.dli_fname) {
+        const char *n = strrchr(d.dli_fname, '/');
+        fprintf(stderr, "    %s+0x%llx", n ? n + 1 : d.dli_fname, (unsigned long long)(pc - (uint64_t)(uintptr_t)d.dli_fbase));
+        if (d.dli_sname) fprintf(stderr, " (%s+0x%llx)", d.dli_sname, (unsigned long long)(pc - (uint64_t)(uintptr_t)d.dli_saddr));
+        fputc('\n', stderr);
+    } else fprintf(stderr, "    0x%llx\n", (unsigned long long)pc);
+}
+static void host_report(void *ucv) {
+    char name[17] = "";
+    prctl(PR_GET_NAME, name, 0, 0, 0);
+    fprintf(stderr, "  thread \"%s\", called from:\n", name);
+    uint64_t pc = 0, fp = 0, lr = 0;
+#if defined(__aarch64__)
+    mcontext_t *m = &((ucontext_t *)ucv)->uc_mcontext;
+    pc = m->pc; fp = m->regs[29]; lr = m->regs[30];
+#elif defined(__x86_64__)
+    mcontext_t *m = &((ucontext_t *)ucv)->uc_mcontext;
+    pc = (uint64_t)m->gregs[REG_RIP]; fp = (uint64_t)m->gregs[REG_RBP];
+#endif
+    host_where(pc);
+    if (lr) host_where(lr);
+    for (int i = 0; i < 24 && fp && !(fp & 7); i++) {
+        uint64_t f[2];
+        if (!host_read(fp, f, sizeof f) || !f[1]) break;
+        host_where(f[1]);
+        if (f[0] <= fp) break;
+        fp = f[0];
+    }
+}
+
+void usf_crash_report(CPU *c, int sig, void *at, void *uc);
+void usf_crash_report(CPU *c, int sig, void *at, void *uc) {
     uint8_t *p = at;
     fprintf(stderr, "\nusf: CRASH signal %d", sig);
     if (p >= usf_mem && p < usf_mem + (1ull << 32) + 64) fprintf(stderr, ", guest address %08x", (uint32_t)(p - usf_mem));
@@ -90,6 +137,7 @@ void usf_crash_report(CPU *c, int sig, void *at) {
         IFrame *f = c->interp;
         usf_dump_state(c, f ? (uint32_t)(f->cur - usf_mem) : R32(c->esp));
     } else fprintf(stderr, " (not a game thread)\n");
+    if (uc && (!c || c->in_hle)) host_report(uc);
     fflush(stderr);
 }
 

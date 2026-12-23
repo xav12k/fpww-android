@@ -414,7 +414,6 @@ const PAGES={
    info('YOUR DLC',()=>!GAME.chosen?['—']:!GAME.dlc?['Steam list not found',0]:GAME.dlc.length?[GAME.dlc.length+(GAME.dlc.length===1?' pack':' packs')+' found',1]:['No packs in the list'],
      GAME.dlc&&GAME.dlc.length?esc(GAME.dlc.join(' · ')):'use ADD DLC below'),
    act('addDlc','Add DLC','pick appmanifest_564230.acf from your PC','ADD DLC'),
-   act('storeDlc','Get DLC','opens the DLC page on Steam','STEAM'),
  ];},extra:()=>`<div class="pbar" id="pbar"><i></i></div><div class="note" id="dnote">${esc(setup().codeInfo||'Use the game from your own copy.')}</div>`},
  gfx:{ic:'bolt',t:'GRAPHICS',d:'Speed vs. sharpness',v:2,rows:()=>[
    seg('preset','Quick preset','changes the settings below',[O('fast','FAST'),O('balanced','BALANCED'),O('custom','CUSTOM',0,1)]),
@@ -600,7 +599,6 @@ function doAct(fn){
    case 'installDriver': inApp('installDriver','Driver picker opens in the app'); break;
    case 'deleteDriver': if(ST.driver==='system'){ toast('System driver cannot be removed'); break; } call('deleteDriver',ST.driver); DRIVERS=DRIVERS.filter(d=>d.id!==ST.driver); ST.driver='system'; save('driver'); prow=PAGES.gpu.rows(); pi=0; drawRows(); toast('Driver removed'); break;
    case 'addDlc': inApp('addDlc','The file picker opens in the app'); break;
-   case 'storeDlc': if(call('openUrl','https://store.steampowered.com/dlc/564230')===null) window.open('https://store.steampowered.com/dlc/564230','_blank'); break;
    case 'exportSave': if(!inApp('exportSave','')) onSaveStatus('export',true); break;
    case 'importSave': if(!inApp('importSave','')) toast('Import opens in the app'); break;
    case 'saveLogs': inApp('saveLog','Saved by the app'); break;
